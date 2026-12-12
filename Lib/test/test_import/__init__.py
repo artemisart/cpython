@@ -1564,6 +1564,15 @@ class PathsTests(unittest.TestCase):
         rmtree(self.path)
         sys.path[:] = self.syspath
 
+    def test_verbose_search_miss(self):
+        # -vv reports candidate paths even for names absent from the directory.
+        _, _, err = script_helper.assert_python_ok('-S', '-vv', '-c', textwrap.dedent(f'''
+            from importlib.machinery import FileFinder, SourceFileLoader
+            finder = FileFinder({self.path!r}, (SourceFileLoader, ['.py']))
+            finder.find_spec('missing_module')
+        '''))
+        self.assertIn(b'missing_module.py', err)
+
     # Regression test for http://bugs.python.org/issue1293.
     def test_trailing_slash(self):
         with open(os.path.join(self.path, 'test_trailing_slash.py'),
