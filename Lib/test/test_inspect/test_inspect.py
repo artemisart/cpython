@@ -870,6 +870,15 @@ class TestRetrievingSourceCode(GetSourceBase):
         self.assertEqual(inspect.cleandoc(doc),
                          '  keep spaces\nplain\n        indented\n ')
 
+    def test_cleandoc_after_summary(self):
+        for gap in ('', '\n', '\n\n'):
+            with self.subTest(gap=gap):
+                doc = f'  Summary.\n{gap}Paragraph.\n  example\n'
+                self.assertEqual(inspect.cleandoc(doc),
+                                 f'Summary.\n{gap}Paragraph.\n  example')
+        self.assertEqual(inspect.cleandoc('  Summary.\n\n   body\n'),
+                         'Summary.\n\nbody')
+
     def test_cleandoc_no_dedent(self):
         func = inspect.cleandoc
         self.assertEqual(func('An\n  indented\n   docstring.', dedent=False),

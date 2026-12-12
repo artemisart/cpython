@@ -828,19 +828,29 @@ def cleandoc(doc, *, dedent=True):
     onwards is removed, unless dedent is false."""
     if type(doc) is not str or '\t' in doc:
         doc = doc.expandtabs()
+    if not dedent:
+        return doc.lstrip(' ').strip('\n')
+
+    # Compiler-dedented docstrings often start with an unindented
+    # paragraph after the summary. Avoid splitting every line in that case.
+    start = doc.find('\n') + 1
+    while start < len(doc) and doc[start] == '\n':
+        start += 1
+    if not start or start == len(doc) or doc[start] != ' ':
+        return doc.lstrip(' ').strip('\n')
+
     lines = doc.split('\n')
 
     # Find minimum indentation of any non-blank lines after first line.
     margin = sys.maxsize
-    if dedent:
-        for line in lines[1:]:
-            content = len(line.lstrip(' '))
-            if content:
-                indent = len(line) - content
-                if indent == 0:
-                    # No common indentation. Only the first line can lose spaces.
-                    return doc.lstrip(' ').strip('\n')
-                margin = min(margin, indent)
+    for line in lines[1:]:
+        content = len(line.lstrip(' '))
+        if content:
+            indent = len(line) - content
+            if indent == 0:
+                # No common indentation. Only the first line can lose spaces.
+                return doc.lstrip(' ').strip('\n')
+            margin = min(margin, indent)
     # Remove indentation.
     if lines:
         lines[0] = lines[0].lstrip(' ')
