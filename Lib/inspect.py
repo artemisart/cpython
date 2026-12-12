@@ -826,7 +826,9 @@ def cleandoc(doc, *, dedent=True):
 
     Any whitespace that can be uniformly removed from the second line
     onwards is removed, unless dedent is false."""
-    lines = doc.expandtabs().split('\n')
+    if type(doc) is not str or '\t' in doc:
+        doc = doc.expandtabs()
+    lines = doc.split('\n')
 
     # Find minimum indentation of any non-blank lines after first line.
     margin = sys.maxsize
@@ -835,6 +837,9 @@ def cleandoc(doc, *, dedent=True):
             content = len(line.lstrip(' '))
             if content:
                 indent = len(line) - content
+                if indent == 0:
+                    # No common indentation. Only the first line can lose spaces.
+                    return doc.lstrip(' ').strip('\n')
                 margin = min(margin, indent)
     # Remove indentation.
     if lines:
