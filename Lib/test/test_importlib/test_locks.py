@@ -130,6 +130,17 @@ class LifetimeTests:
     def bootstrap(self):
         return self.init._bootstrap
 
+    def test_uncontended_acquire(self):
+        lock = self.bootstrap._ModuleLock('uncontended')
+        self.assertTrue(lock.acquire())
+        try:
+            self.assertTrue(lock.acquire())
+            lock.release()
+            self.assertTrue(lock.locked())
+        finally:
+            lock.release()
+        self.assertFalse(lock.locked())
+
     def test_lock_lifetime(self):
         name = "xyzzy"
         self.assertNotIn(name, self.bootstrap._module_locks)

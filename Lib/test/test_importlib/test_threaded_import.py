@@ -500,8 +500,8 @@ raise RuntimeError("Intentional import failure")
     def _wait_until_blocked_on(self, thread, modname):
         # Return once *thread* is waiting to acquire *modname*'s module lock
         # (any module lock if *modname* is None) and another thread owns it.
-        # The owner check matters: a lock is listed in _blocking_on for a
-        # moment during every acquire(), contended or not.
+        # Ownership may change between registering a wait and checking
+        # whether the thread still needs to block.
         blocking_on = importlib._bootstrap._blocking_on
         for _ in support.sleeping_retry(
                 support.SHORT_TIMEOUT,

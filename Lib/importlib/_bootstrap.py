@@ -302,6 +302,14 @@ class _ModuleLock:
         Otherwise, the lock is always acquired and True is returned.
         """
         tid = _thread.get_ident()
+        # Only register a wait if another thread owns the module lock.
+        # Recheck ownership after registering, since it may change meanwhile.
+        with self.lock:
+            if not self.count or self.owner == tid:
+                self.owner = tid
+                self.count.append(True)
+                return True
+
         with _BlockingOnManager(tid, self):
             while True:
                 # Protect interaction with state on self with a per-module
