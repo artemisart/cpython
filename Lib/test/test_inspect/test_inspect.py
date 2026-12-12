@@ -865,6 +865,11 @@ class TestRetrievingSourceCode(GetSourceBase):
             with self.subTest(i=i):
                 self.assertEqual(func(input), expected)
 
+    def test_cleandoc_zero_margin(self):
+        doc = '   \n  keep spaces\nplain\n\tindented\n \n\n'
+        self.assertEqual(inspect.cleandoc(doc),
+                         '  keep spaces\nplain\n        indented\n ')
+
     def test_cleandoc_no_dedent(self):
         func = inspect.cleandoc
         self.assertEqual(func('An\n  indented\n   docstring.', dedent=False),
