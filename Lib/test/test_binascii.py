@@ -1387,6 +1387,30 @@ class BinASCIITest(unittest.TestCase):
         restored = binascii.unhexlify(self.type2test(converted))
         self.assertConversion(binary, converted, restored)
 
+    def test_unhexlify_long(self):
+        # Every digit in every position of a block.
+        digits = b'0123456789abcdefABCDEF'
+        for i in range(len(digits)):
+            encoded = (digits * 4)[i:i+64]
+            raw = bytes(int(encoded[j:j+2], 16) for j in range(0, 64, 2))
+            self.assertEqual(binascii.unhexlify(self.type2test(encoded)), raw)
+        # Every length.
+        encoded = (digits * 5)[:100]
+        raw = bytes(int(encoded[j:j+2], 16) for j in range(0, 100, 2))
+        for n in range(0, 101, 2):
+            self.assertEqual(binascii.unhexlify(self.type2test(encoded[:n])),
+                             raw[:n//2])
+            with self.assertRaisesRegex(binascii.Error, 'Odd number'):
+                binascii.unhexlify(self.type2test(encoded[:n] + b'0'))
+        # Every invalid byte in every position of a block.
+        for i in range(66):
+            for c in set(range(256)) - set(digits):
+                c = bytes([c])
+                data = self.type2test(encoded[:i] + c + encoded[i:])
+                self.assertEqual(binascii.unhexlify(data, ignorechars=c), raw)
+                with self.assertRaisesRegex(binascii.Error, 'Non-hex'):
+                    binascii.unhexlify(data)
+
     def test_hex_separator(self):
         """Test that hexlify and b2a_hex are binary versions of bytes.hex."""
         # Logic of separators is tested in test_bytes.py.  This checks that

@@ -113,6 +113,92 @@ static const _Py_ALIGNED_DEF(64, unsigned char) table_a2b_base64[] = {
 static const _Py_ALIGNED_DEF(64, unsigned char) table_b2a_base64[] =
 "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+/* Vectorized helpers for hexadecimal, written with GCC and Clang
+ * vector extensions like _Py_hexlify_simd() in Python/pystrhex.c.
+ *
+ * Each helper handles a prefix of the input and returns how much it consumed.
+ * The scalar code finishes the rest, so padding, invalid characters and errors
+ * are never handled here. */
+#if defined(_Py_HAVE_EFFICIENT_BUILTIN_SHUFFLEVECTOR) && PY_LITTLE_ENDIAN
+#  define BINASCII_HAVE_VECTOR
+#endif
+
+#ifdef BINASCII_HAVE_VECTOR
+
+typedef unsigned char v16u8 __attribute__((vector_size(16)));
+
+static inline v16u8
+v16u8_splat(unsigned char x)
+{
+    return (v16u8){x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x};
+}
+
+static inline v16u8
+v16u8_load(const unsigned char *p)
+{
+    v16u8 v;
+    memcpy(&v, p, 16);
+    return v;
+}
+
+/* All ones in the lanes where first <= v < first + count. */
+static inline v16u8
+v16u8_in_range(v16u8 v, unsigned char first, unsigned char count)
+{
+    return (v16u8)((v16u8)(v - v16u8_splat(first)) < v16u8_splat(count));
+}
+
+static inline v16u8
+v16u8_select(v16u8 mask, v16u8 if_true, v16u8 if_false)
+{
+    return (mask & if_true) | (~mask & if_false);
+}
+
+/* True if any lane has one of its top two bits set. */
+static inline int
+v16u8_has_invalid(v16u8 v)
+{
+    uint64_t words[2];
+    memcpy(words, &v, 16);
+    return ((words[0] | words[1]) & 0xc0c0c0c0c0c0c0c0) != 0;
+}
+
+/* 16 hexadecimal digits to their values, or 0xff if invalid. */
+static inline v16u8
+hex_values(v16u8 chars)
+{
+    v16u8 lower = chars | v16u8_splat(0x20);
+    v16u8 values = v16u8_select(v16u8_in_range(lower, 'a', 6),
+                                lower - v16u8_splat('a' - 10),
+                                v16u8_splat(0xff));
+    return v16u8_select(v16u8_in_range(chars, '0', 10),
+                        chars - v16u8_splat('0'), values);
+}
+
+/* Decode blocks of 32 hexadecimal digits into 16 bytes. */
+static Py_ssize_t
+hex_decode_vector(const unsigned char *in, Py_ssize_t in_len,
+                  unsigned char *out)
+{
+    Py_ssize_t i = 0;
+    for (; in_len - i >= 32; i += 32, out += 16) {
+        v16u8 a = hex_values(v16u8_load(in + i));
+        v16u8 b = hex_values(v16u8_load(in + i + 16));
+        if (v16u8_has_invalid(a | b)) {
+            break;
+        }
+        v16u8 high = __builtin_shufflevector(a, b,
+            0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
+        v16u8 low = __builtin_shufflevector(a, b,
+            1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31);
+        v16u8 bytes = (high << 4) | low;
+        memcpy(out, &bytes, 16);
+    }
+    return i;
+}
+
+#endif  /* BINASCII_HAVE_VECTOR */
+
 /* Encode 3 bytes into 4 base64 characters. */
 static inline void
 base64_encode_trio(const unsigned char *in, unsigned char *out,
@@ -2304,6 +2390,26 @@ binascii_a2b_hex_impl(PyObject *module, Py_buffer *hexstr,
         return NULL;
     }
     unsigned char *bin_data = PyBytesWriter_GetData(writer);
+
+    /* Fast path: decode whole pairs.  The loop below finishes the rest, which
+     * is empty unless there are invalid or ignored characters. */
+#ifdef BINASCII_HAVE_VECTOR
+    Py_ssize_t fast_chars = hex_decode_vector(ascii_data,
+                                              (Py_ssize_t)ascii_len, bin_data);
+    ascii_data += fast_chars;
+    ascii_len -= fast_chars;
+    bin_data += fast_chars / 2;
+#endif
+    while (ascii_len >= 2) {
+        unsigned char high = _PyLong_DigitValue[ascii_data[0]];
+        unsigned char low = _PyLong_DigitValue[ascii_data[1]];
+        if ((high | low) >= 16) {
+            break;
+        }
+        *bin_data++ = (high << 4) | low;
+        ascii_data += 2;
+        ascii_len -= 2;
+    }
 
     int pair_pos = 0;
     unsigned char leftchar = 0;
