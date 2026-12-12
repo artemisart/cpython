@@ -680,6 +680,30 @@ class BinASCIITest(unittest.TestCase):
         assertShortPad(b"\0\0\0\0abcd    \0\0", b"<~z@:E_Wy\nz~>",
                        foldspaces=True, adobe=True, wrapcol=9, pad=True)
 
+    def test_ascii85_long(self):
+        # Errors, ignored characters and abbreviations after and between
+        # complete groups.
+        a2b_ascii85 = binascii.a2b_ascii85
+        encoded = binascii.b2a_ascii85(self.rawdata)
+        for i in range(len(encoded) + 1):
+            data = self.type2test(encoded[:i] + b' ' + encoded[i:])
+            self.assertEqual(a2b_ascii85(data, ignorechars=b' '), self.rawdata)
+            with self.assertRaises(binascii.Error):
+                a2b_ascii85(data)
+        for i in range(5):
+            data = b'87cUR' * i
+            raw = b'Hell' * i
+            self.assertEqual(
+                a2b_ascii85(self.type2test(data + b'zy' + data),
+                            foldspaces=True),
+                raw + b'\0\0\0\0    ' + raw)
+            with self.assertRaisesRegex(binascii.Error, 'overflow'):
+                a2b_ascii85(self.type2test(data + b's8W-"' + data))
+            zeros = self.type2test(data + b'!!!!!' + data)
+            self.assertEqual(a2b_ascii85(zeros), raw + b'\0\0\0\0' + raw)
+            with self.assertRaisesRegex(binascii.Error, 'Non-canonical'):
+                a2b_ascii85(zeros, canonical=True)
+
     def test_ascii85_ignorechars(self):
         # Test Ascii85 with ignored characters
         def assertIgnore(data, expected, ignorechars=b"", **kwargs):
@@ -755,6 +779,20 @@ class BinASCIITest(unittest.TestCase):
         assertOverflow(b"|NsC1")
         assertOverflow(b"|NsC0~")
         assertOverflow(b"|NsC0|NsC0|NsD0")
+
+    def test_base85_long(self):
+        # Errors and ignored characters after and between complete groups.
+        a2b_base85 = binascii.a2b_base85
+        encoded = binascii.b2a_base85(self.rawdata)
+        for i in range(len(encoded) + 1):
+            data = self.type2test(encoded[:i] + b' ' + encoded[i:])
+            self.assertEqual(a2b_base85(data, ignorechars=b' '), self.rawdata)
+            with self.assertRaisesRegex(binascii.Error, f'position {i}$'):
+                a2b_base85(data)
+        for i in range(5):
+            data = self.type2test(b'|NsC0' * i + b'|NsC1' + b'|NsC0')
+            with self.assertRaisesRegex(binascii.Error, f'byte {i * 5}$'):
+                a2b_base85(data)
 
     def test_base85_wrapcol(self):
         self._common_test_wrapcol(binascii.b2a_base85)

@@ -247,6 +247,35 @@ static const _Py_ALIGNED_DEF(64, unsigned char) table_b2a_base85_a85[]  =
 /* 85**0 through 85**4, used for canonical encoding checks. */
 static const uint32_t pow85[] = {1, 85, 7225, 614125, 52200625};
 
+/* Decode 5 base85 characters into 4 bytes.  Returns 0 and writes nothing if a
+ * character is not in the alphabet or the value overflows 32 bits. */
+static inline int
+base85_decode_group(const unsigned char *in, unsigned char *out,
+                    const unsigned char table[])
+{
+    unsigned char v0 = table[in[0]];
+    unsigned char v1 = table[in[1]];
+    unsigned char v2 = table[in[2]];
+    unsigned char v3 = table[in[3]];
+    unsigned char v4 = table[in[4]];
+    if (v0 >= 85 || v1 >= 85 || v2 >= 85 || v3 >= 85 || v4 >= 85) {
+        return 0;
+    }
+
+    uint64_t value = (uint64_t)v0 * 52200625U +
+                     (uint64_t)v1 * 614125U +
+                     (uint64_t)v2 * 7225U +
+                     (uint64_t)v3 * 85U + v4;
+    if (value > UINT32_MAX) {
+        return 0;
+    }
+    out[0] = (unsigned char)(value >> 24);
+    out[1] = (unsigned char)(value >> 16);
+    out[2] = (unsigned char)(value >> 8);
+    out[3] = (unsigned char)value;
+    return 1;
+}
+
 
 static const _Py_ALIGNED_DEF(64, unsigned char) table_a2b_base32[] = {
     -1,-1,-1,-1, -1,-1,-1,-1, -1,-1,-1,-1, -1,-1,-1,-1,
@@ -1131,6 +1160,20 @@ binascii_a2b_ascii85_impl(PyObject *module, Py_buffer *data, int foldspaces,
     }
     unsigned char *bin_data = PyBytesWriter_GetData(writer);
 
+fastpath:
+    while (ascii_len >= 5) {
+        /* Leave groups which are invalid, overflowing or may be non-canonical
+         * to the code below. */
+        if (!base85_decode_group(ascii_data, bin_data, table_a2b_base85_a85)
+            || (canonical && memcmp(ascii_data, "!!!!!", 5) == 0))
+        {
+            break;
+        }
+        ascii_data += 5;
+        ascii_len -= 5;
+        bin_data += 4;
+    }
+
     uint32_t leftchar = 0;
     int group_pos = 0;
     int from_z = 0;  /* true when current group came from 'z' shorthand */
@@ -1245,6 +1288,11 @@ binascii_a2b_ascii85_impl(PyObject *module, Py_buffer *data, int foldspaces,
         from_z = 0;
         group_pos = 0;
         leftchar = 0;
+        if (ascii_len > 0) {
+            ascii_len--;
+            ascii_data++;
+            goto fastpath;
+        }
     }
 
     return PyBytesWriter_FinishWithPointer(writer, bin_data);
@@ -1440,6 +1488,16 @@ binascii_a2b_base85_impl(PyObject *module, Py_buffer *data,
     }
     unsigned char *bin_data = PyBytesWriter_GetData(writer);
 
+fastpath:
+    /* Leave invalid and overflowing groups to the code below. */
+    while (ascii_len >= 5
+           && base85_decode_group(ascii_data, bin_data, table_a2b))
+    {
+        ascii_data += 5;
+        ascii_len -= 5;
+        bin_data += 4;
+    }
+
     uint32_t leftchar = 0;
     int group_pos = 0;
     for (; ascii_len > 0 || group_pos != 0; ascii_len--, ascii_data++) {
@@ -1522,6 +1580,11 @@ binascii_a2b_base85_impl(PyObject *module, Py_buffer *data,
 
         group_pos = 0;
         leftchar = 0;
+        if (ascii_len > 0) {
+            ascii_len--;
+            ascii_data++;
+            goto fastpath;
+        }
     }
 
     Py_XDECREF(table_obj);
