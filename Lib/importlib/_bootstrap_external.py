@@ -139,7 +139,9 @@ else:
 
 def _path_split(path):
     """Replacement for os.path.split()."""
-    i = max(path.rfind(p) for p in path_separators)
+    i = path.rfind('/')
+    if _MS_WINDOWS:
+        i = max(i, path.rfind('\\'))
     if i < 0:
         return '', path
     return path[:i], path[i + 1:]
@@ -1390,16 +1392,21 @@ class FileFinder:
                 #  find a module in the next section.
                 is_namespace = _path_isdir(base_path)
         # Check for a file w/ a proper suffix exists.
+        verbose = sys.flags.verbose >= 2
         for suffix, loader_class in self._loaders:
+            # Only build paths for cache misses when tracing the search.
+            in_cache = cache_module + suffix in cache
+            if not in_cache and not verbose:
+                continue
             try:
                 full_path = _path_join(self.path, tail_module + suffix)
             except ValueError:
                 return None
-            _bootstrap._verbose_message('trying {}', full_path, verbosity=2)
-            if cache_module + suffix in cache:
-                if _path_isfile(full_path):
-                    return self._get_spec(loader_class, fullname, full_path,
-                                          None, target)
+            if verbose:
+                _bootstrap._verbose_message('trying {}', full_path, verbosity=2)
+            if in_cache and _path_isfile(full_path):
+                return self._get_spec(loader_class, fullname, full_path,
+                                      None, target)
         if is_namespace:
             _bootstrap._verbose_message('possible namespace for {}', base_path)
             spec = _bootstrap.ModuleSpec(fullname, None)
