@@ -12,7 +12,10 @@ class TestImportTime(unittest.TestCase):
 
     @cpython_only
     def test_lazy_import(self):
-        ensure_lazy_imports("email.utils", {"random", "socket"})
+        ensure_lazy_imports(
+            "email.utils", {"datetime", "random", "socket", "urllib.parse"}
+        )
+        ensure_lazy_imports("email._header_value_parser", {"urllib.parse"})
 
 
 class DateTimeTests(unittest.TestCase):
