@@ -25,8 +25,8 @@ __all__ = [
 import os
 import re
 import time
-import datetime
-import urllib.parse
+lazy import datetime
+lazy import urllib.parse
 
 from email._parseaddr import quote
 from email._parseaddr import AddressList as _AddressList
