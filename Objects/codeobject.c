@@ -199,7 +199,9 @@ intern_strings(PyObject *tuple)
                             "non-string found in code slot");
             return -1;
         }
-        _PyUnicode_InternImmortal(interp, &_PyTuple_ITEMS(tuple)[i]);
+        if (PyUnicode_CHECK_INTERNED(v) < SSTATE_INTERNED_IMMORTAL) {
+            _PyUnicode_InternImmortal(interp, &_PyTuple_ITEMS(tuple)[i]);
+        }
     }
     return 0;
 }
@@ -214,7 +216,8 @@ intern_constants(PyObject *tuple, int *modified)
     for (Py_ssize_t i = PyTuple_GET_SIZE(tuple); --i >= 0; ) {
         PyObject *v = PyTuple_GET_ITEM(tuple, i);
         if (PyUnicode_CheckExact(v)) {
-            if (_PyCode_ShouldInternString(v)) {
+            if (PyUnicode_CHECK_INTERNED(v) < SSTATE_INTERNED_IMMORTAL &&
+                _PyCode_ShouldInternString(v)) {
                 PyObject *w = v;
                 _PyUnicode_InternMortal(interp, &v);
                 if (w != v) {
