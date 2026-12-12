@@ -253,7 +253,9 @@ _Py_bytes_lower(char *result, const char *cptr, Py_ssize_t len)
     Py_ssize_t i;
 
     for (i = 0; i < len; i++) {
-        result[i] = Py_TOLOWER((unsigned char) cptr[i]);
+        /* Not a table lookup, so that compilers can vectorize the loop. */
+        unsigned char c = (unsigned char) cptr[i];
+        result[i] = c ^ (((unsigned char)(c - 'A') < 26) << 5);
     }
 }
 
@@ -269,7 +271,9 @@ _Py_bytes_upper(char *result, const char *cptr, Py_ssize_t len)
     Py_ssize_t i;
 
     for (i = 0; i < len; i++) {
-        result[i] = Py_TOUPPER((unsigned char) cptr[i]);
+        /* Not a table lookup, so that compilers can vectorize the loop. */
+        unsigned char c = (unsigned char) cptr[i];
+        result[i] = c ^ (((unsigned char)(c - 'a') < 26) << 5);
     }
 }
 
