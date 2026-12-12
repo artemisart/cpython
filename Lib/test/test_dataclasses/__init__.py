@@ -33,6 +33,22 @@ from test.support import cpython_only, import_helper
 class CustomError(Exception): pass
 
 
+class TestGeneratedMethods(unittest.TestCase):
+    def test_independent_code_and_defaults(self):
+        def build(value):
+            @dataclass
+            class Item:
+                number: int = value
+                items: list = field(default_factory=lambda: [value])
+            return Item
+
+        a, b = build(1), build(2)
+        self.assertIsNot(a.__init__.__code__, b.__init__.__code__)
+        self.assertEqual((a().number, a().items), (1, [1]))
+        self.assertEqual((b().number, b().items), (2, [2]))
+        self.assertIsNot(a().items, a().items)
+
+
 class TestImportTime(unittest.TestCase):
 
     @cpython_only
