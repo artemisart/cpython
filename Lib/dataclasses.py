@@ -426,6 +426,24 @@ def _tuple_str(obj_name, fields):
     return f'({",".join([f"{obj_name}.{f.name}" for f in fields])},)'
 
 
+def _compile_factory(txt):
+    global _compile_factory
+    from functools import lru_cache
+
+    @lru_cache(maxsize=128)
+    def _compile_factory(txt):
+        return compile(txt, '<string>', 'exec')
+
+    return _compile_factory(txt)
+
+
+def _copy_factory(code):
+    return code.replace(co_consts=tuple(
+        _copy_factory(v) if type(v) is type(code) else v
+        for v in code.co_consts
+    ))
+
+
 class _FuncBuilder:
     def __init__(self, globals):
         self.names = []
@@ -496,7 +514,7 @@ class _FuncBuilder:
 
         txt = f"def __create_fn__({local_vars}):\n{fns_src}\n return {return_names}"
         ns = {}
-        exec(txt, self.globals, ns)
+        exec(_copy_factory(_compile_factory(txt)), self.globals, ns)
         fns = ns['__create_fn__'](**self.locals)
 
         # Now that we've generated the functions, assign them into cls.
