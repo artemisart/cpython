@@ -92,6 +92,10 @@ def b64decode(s, altchars=None, validate=_NOT_SPECIFIED,
 
     https://docs.python.org/3.11/library/binascii.html#binascii.a2b_base64
     """
+    if (altchars is None and validate is _NOT_SPECIFIED
+        and ignorechars is _NOT_SPECIFIED and padded and not canonical
+        and type(s) in (bytes, str)):
+        return binascii.a2b_base64(s)
     s = _bytes_from_decode_data(s)
     if validate is _NOT_SPECIFIED:
         validate = ignorechars is not _NOT_SPECIFIED
@@ -183,6 +187,9 @@ def urlsafe_b64decode(s, *, padded=False):
         if b in s:
             badchar = b
             break
+    else:
+        return binascii.a2b_base64(s, strict_mode=False, padded=padded,
+                                   alphabet=binascii.URLSAFE_BASE64_ALPHABET)
     s = s.translate(_urlsafe_decode_translation)
     result = binascii.a2b_base64(s, strict_mode=False, padded=padded)
     if badchar is not None:

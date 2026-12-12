@@ -113,7 +113,7 @@ static const _Py_ALIGNED_DEF(64, unsigned char) table_a2b_base64[] = {
 static const _Py_ALIGNED_DEF(64, unsigned char) table_b2a_base64[] =
 "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/* Vectorized helpers for hexadecimal, written with GCC and Clang
+/* Vectorized helpers for base64 and hexadecimal, written with GCC and Clang
  * vector extensions like _Py_hexlify_simd() in Python/pystrhex.c.
  *
  * Each helper handles a prefix of the input and returns how much it consumed.
@@ -121,6 +121,10 @@ static const _Py_ALIGNED_DEF(64, unsigned char) table_b2a_base64[] =
  * are never handled here. */
 #if defined(_Py_HAVE_EFFICIENT_BUILTIN_SHUFFLEVECTOR) && PY_LITTLE_ENDIAN
 #  define BINASCII_HAVE_VECTOR
+/* Base64 needs arbitrary byte shuffles, which baseline x86-64 lacks. */
+#  if defined(__ARM_NEON) || defined(__SSSE3__)
+#    define BINASCII_HAVE_BASE64_VECTOR
+#  endif
 #endif
 
 #ifdef BINASCII_HAVE_VECTOR
@@ -199,6 +203,146 @@ hex_decode_vector(const unsigned char *in, Py_ssize_t in_len,
 
 #endif  /* BINASCII_HAVE_VECTOR */
 
+#ifdef BINASCII_HAVE_BASE64_VECTOR
+
+typedef uint16_t v8u16 __attribute__((vector_size(16)));
+typedef uint32_t v4u32 __attribute__((vector_size(16)));
+
+/* 16 6-bit values to characters.  Only the last two characters of the alphabet
+ * can differ from the standard one; add62 and add63 are their offsets. */
+static inline v16u8
+base64_chars(v16u8 v, v16u8 add62, v16u8 add63)
+{
+    v16u8 add = v16u8_select((v16u8)(v > v16u8_splat(25)),
+                             v16u8_splat('a' - 26), v16u8_splat('A'));
+    add = v16u8_select((v16u8)(v > v16u8_splat(51)),
+                       v16u8_splat((unsigned char)('0' - 52)), add);
+    add = v16u8_select((v16u8)(v == v16u8_splat(62)), add62, add);
+    add = v16u8_select((v16u8)(v == v16u8_splat(63)), add63, add);
+    return v + add;
+}
+
+#define V16U8_ZIP_LOW(a, b) __builtin_shufflevector((a), (b), \
+    0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23)
+#define V16U8_ZIP_HIGH(a, b) __builtin_shufflevector((a), (b), \
+    8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31)
+
+/* Encode blocks of 48 bytes into 64 characters. */
+static Py_ssize_t
+base64_encode_vector(const unsigned char *in, Py_ssize_t in_len,
+                     unsigned char *out, const unsigned char *table)
+{
+    const v16u8 add62 = v16u8_splat((unsigned char)(table[62] - 62));
+    const v16u8 add63 = v16u8_splat((unsigned char)(table[63] - 63));
+    const v16u8 mask = v16u8_splat(0x3f);
+    Py_ssize_t i = 0;
+    for (; in_len - i >= 48; i += 48, out += 64) {
+        v16u8 x = v16u8_load(in + i);
+        v16u8 y = v16u8_load(in + i + 16);
+        v16u8 z = v16u8_load(in + i + 32);
+        /* Gather the first, second and third byte of each group. */
+        v16u8 a = __builtin_shufflevector(x, y,
+            0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 0, 0, 0, 0, 0);
+        v16u8 b = __builtin_shufflevector(x, y,
+            1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 0, 0, 0, 0, 0);
+        v16u8 c = __builtin_shufflevector(x, y,
+            2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 0, 0, 0, 0, 0, 0);
+        a = __builtin_shufflevector(a, z,
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 17, 20, 23, 26, 29);
+        b = __builtin_shufflevector(b, z,
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 21, 24, 27, 30);
+        c = __builtin_shufflevector(c, z,
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 19, 22, 25, 28, 31);
+
+        v16u8 c0 = base64_chars(a >> 2, add62, add63);
+        v16u8 c1 = base64_chars(((a << 4) | (b >> 4)) & mask, add62, add63);
+        v16u8 c2 = base64_chars(((b << 2) | (c >> 6)) & mask, add62, add63);
+        v16u8 c3 = base64_chars(c & mask, add62, add63);
+
+        v16u8 even = V16U8_ZIP_LOW(c0, c2);
+        v16u8 odd = V16U8_ZIP_LOW(c1, c3);
+        v16u8 chars[4];
+        chars[0] = V16U8_ZIP_LOW(even, odd);
+        chars[1] = V16U8_ZIP_HIGH(even, odd);
+        even = V16U8_ZIP_HIGH(c0, c2);
+        odd = V16U8_ZIP_HIGH(c1, c3);
+        chars[2] = V16U8_ZIP_LOW(even, odd);
+        chars[3] = V16U8_ZIP_HIGH(even, odd);
+        memcpy(out, chars, 64);
+    }
+    return i;
+}
+
+#undef V16U8_ZIP_LOW
+#undef V16U8_ZIP_HIGH
+
+/* 16 characters to 6-bit values, or 0xff if invalid. */
+static inline v16u8
+base64_values(v16u8 chars, v16u8 char62, v16u8 char63)
+{
+    v16u8 v = v16u8_splat(0xff);
+    v = v16u8_select(v16u8_in_range(chars, 'A', 26),
+                     chars - v16u8_splat('A'), v);
+    v = v16u8_select(v16u8_in_range(chars, 'a', 26),
+                     chars - v16u8_splat('a' - 26), v);
+    v = v16u8_select(v16u8_in_range(chars, '0', 10),
+                     chars + v16u8_splat(52 - '0'), v);
+    v = v16u8_select((v16u8)(chars == char62), v16u8_splat(62), v);
+    return v16u8_select((v16u8)(chars == char63), v16u8_splat(63), v);
+}
+
+/* Pack 16 6-bit values into the first 12 bytes. */
+static inline v16u8
+base64_pack(v16u8 values)
+{
+    v8u16 pairs = (v8u16)values;
+    pairs = ((pairs << 6) | (pairs >> 8)) & 0x0fff;
+    v4u32 quads = (v4u32)pairs;
+    quads = (quads << 12) | (quads >> 16);
+    return __builtin_shufflevector((v16u8)quads, (v16u8)quads,
+        2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 0, 0, 0, 0);
+}
+
+/* Decode blocks of 64, then 16, characters.  Stops before the first block
+ * containing a character outside the alphabet. */
+static Py_ssize_t
+base64_decode_vector(const unsigned char *in, Py_ssize_t in_len,
+                     unsigned char *out, unsigned char c62, unsigned char c63)
+{
+    const v16u8 char62 = v16u8_splat(c62);
+    const v16u8 char63 = v16u8_splat(c63);
+    Py_ssize_t i = 0;
+    for (; in_len - i >= 64; i += 64, out += 48) {
+        v16u8 a = base64_values(v16u8_load(in + i), char62, char63);
+        v16u8 b = base64_values(v16u8_load(in + i + 16), char62, char63);
+        v16u8 c = base64_values(v16u8_load(in + i + 32), char62, char63);
+        v16u8 d = base64_values(v16u8_load(in + i + 48), char62, char63);
+        if (v16u8_has_invalid(a | b | c | d)) {
+            break;
+        }
+        a = base64_pack(a);
+        b = base64_pack(b);
+        c = base64_pack(c);
+        d = base64_pack(d);
+        /* Each store overwrites the 4 unused bytes of the previous one. */
+        memcpy(out, &a, 16);
+        memcpy(out + 12, &b, 16);
+        memcpy(out + 24, &c, 16);
+        memcpy(out + 36, &d, 12);
+    }
+    for (; in_len - i >= 16; i += 16, out += 12) {
+        v16u8 a = base64_values(v16u8_load(in + i), char62, char63);
+        if (v16u8_has_invalid(a)) {
+            break;
+        }
+        a = base64_pack(a);
+        memcpy(out, &a, 12);
+    }
+    return i;
+}
+
+#endif  /* BINASCII_HAVE_BASE64_VECTOR */
+
 /* Encode 3 bytes into 4 base64 characters. */
 static inline void
 base64_encode_trio(const unsigned char *in, unsigned char *out,
@@ -220,6 +364,17 @@ static inline Py_ssize_t
 base64_encode_fast(const unsigned char *in, Py_ssize_t in_len,
                    unsigned char *out, const unsigned char *table)
 {
+    Py_ssize_t done = 0;
+#ifdef BINASCII_HAVE_BASE64_VECTOR
+    if (in_len >= 48 && (table == table_b2a_base64 ||
+                         memcmp(table, table_b2a_base64, 62) == 0))
+    {
+        done = base64_encode_vector(in, in_len, out, table);
+        in += done;
+        in_len -= done;
+        out += done / 3 * 4;
+    }
+#endif
     Py_ssize_t n_trios = in_len / 3;
     const unsigned char *in_end = in + n_trios * 3;
 
@@ -229,7 +384,7 @@ base64_encode_fast(const unsigned char *in, Py_ssize_t in_len,
         out += 4;
     }
 
-    return n_trios * 3;
+    return done + n_trios * 3;
 }
 
 /* Decode 4 base64 characters into 3 bytes.
@@ -260,8 +415,24 @@ base64_decode_quad(const unsigned char *in, unsigned char *out,
  */
 static inline Py_ssize_t
 base64_decode_fast(const unsigned char *in, Py_ssize_t in_len,
-                   unsigned char *out, const unsigned char *table)
+                   unsigned char *out, const unsigned char *table,
+                   const unsigned char *alphabet)
 {
+    Py_ssize_t done = 0;
+#ifdef BINASCII_HAVE_BASE64_VECTOR
+    /* The table lookups rule out '=' and equal last two characters. */
+    if (in_len >= 16 && (alphabet == table_b2a_base64 ||
+                         (memcmp(alphabet, table_b2a_base64, 62) == 0 &&
+                          table[alphabet[62]] == 62 &&
+                          table[alphabet[63]] == 63)))
+    {
+        done = base64_decode_vector(in, in_len, out,
+                                    alphabet[62], alphabet[63]);
+        in += done;
+        in_len -= done;
+        out += done / 4 * 3;
+    }
+#endif
     Py_ssize_t n_quads = in_len / 4;
     Py_ssize_t i;
 
@@ -271,7 +442,7 @@ base64_decode_fast(const unsigned char *in, Py_ssize_t in_len,
         }
     }
 
-    return i * 4;
+    return done + i * 4;
 }
 
 
@@ -845,6 +1016,7 @@ binascii_a2b_base64_impl(PyObject *module, Py_buffer *data, int strict_mode,
     binascii_state *state = NULL;
     PyObject *table_obj = NULL;
     const unsigned char *table_a2b = table_a2b_base64;
+    const unsigned char *table_b2a = table_b2a_base64;
 
     if (strict_mode == -1) {
         strict_mode = (ignorechars->buf != NULL);
@@ -864,6 +1036,7 @@ binascii_a2b_base64_impl(PyObject *module, Py_buffer *data, int strict_mode,
             return NULL;
         }
         table_a2b = (const unsigned char *)PyBytes_AS_STRING(table_obj);
+        table_b2a = (const unsigned char *)PyBytes_AS_STRING(alphabet);
     }
 
     /* Allocate the buffer */
@@ -882,7 +1055,8 @@ fastpath:
      */
     if (ascii_len >= 4) {
         Py_ssize_t fast_chars = base64_decode_fast(ascii_data, (Py_ssize_t)ascii_len,
-                                                   bin_data, table_a2b);
+                                                   bin_data, table_a2b,
+                                                   table_b2a);
         if (fast_chars > 0) {
             ascii_data += fast_chars;
             ascii_len -= fast_chars;

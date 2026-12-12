@@ -335,6 +335,13 @@ class BaseXYTestCase(unittest.TestCase):
         self.assertRaises(binascii.Error, base64.b64decode, b'abc')
         self.assertRaises(binascii.Error, base64.b64decode, 'abc')
 
+    def test_b64decode_canonical(self):
+        for data in b'AB==', 'AB==', bytearray(b'AB=='):
+            self.assertEqual(base64.b64decode(data), b'\0')
+            self.assertEqual(base64.b64decode(data, canonical=False), b'\0')
+            with self.assertRaises(binascii.Error):
+                base64.b64decode(data, canonical=True)
+
     def test_b64decode_padded(self):
         b64decode = base64.b64decode
         urlsafe_b64decode = base64.urlsafe_b64decode

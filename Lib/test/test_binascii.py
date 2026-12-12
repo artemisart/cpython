@@ -454,6 +454,72 @@ class BinASCIITest(unittest.TestCase):
         with self.assertRaises(TypeError):
             binascii.a2b_base64(data, alphabet=bytearray(alphabet))
 
+    def test_base64_long(self):
+        # Exercise the vectorized code.  An alphabet in a different order
+        # always uses the scalar code, which gives the expected results.
+        scalar = binascii.BASE64_ALPHABET[::-1]
+        alphabets = [
+            binascii.BASE64_ALPHABET,
+            binascii.URLSAFE_BASE64_ALPHABET,
+            binascii.BASE64_ALPHABET[:-2] + b'\xff\x80',
+        ]
+        # Every 6-bit value in every position of a block.
+        for i in range(64):
+            encoded = (scalar * 5)[i:i+256]
+            raw = binascii.a2b_base64(encoded, alphabet=scalar)
+            for alphabet in alphabets:
+                expected = encoded.translate(bytes.maketrans(scalar, alphabet))
+                self.assertEqual(
+                    binascii.b2a_base64(self.type2test(raw), newline=False,
+                                        alphabet=alphabet), expected)
+                self.assertEqual(
+                    binascii.a2b_base64(self.type2test(expected),
+                                        alphabet=alphabet), raw)
+        # Every length.
+        for n in range(200):
+            data = self.type2test(raw[:n])
+            encoded = binascii.b2a_base64(data, newline=False, alphabet=scalar)
+            for alphabet in alphabets:
+                expected = encoded.translate(bytes.maketrans(scalar, alphabet))
+                self.assertEqual(
+                    binascii.b2a_base64(data, newline=False,
+                                        alphabet=alphabet), expected)
+                self.assertEqual(
+                    binascii.a2b_base64(self.type2test(expected),
+                                        alphabet=alphabet), raw[:n])
+
+    def test_base64_long_invalid(self):
+        # Every byte outside the alphabet, in every position of a block.
+        raw = self.rawdata[:150]
+        for alphabet in (binascii.BASE64_ALPHABET,
+                         binascii.URLSAFE_BASE64_ALPHABET):
+            encoded = binascii.b2a_base64(raw, newline=False,
+                                          alphabet=alphabet)
+            invalid = bytes(set(range(256)) - set(alphabet) - set(b'='))
+            for i in range(80):
+                for c in invalid:
+                    data = self.type2test(encoded[:i] + bytes([c])
+                                          + encoded[i:])
+                    self.assertEqual(
+                        binascii.a2b_base64(data, alphabet=alphabet), raw)
+                    with self.assertRaises(binascii.Error):
+                        binascii.a2b_base64(data, alphabet=alphabet,
+                                            strict_mode=True)
+
+    def test_base64_alphabet_repeated_chars(self):
+        # The last occurrence wins, and '=' is always padding.
+        prefix = binascii.BASE64_ALPHABET[:-2]
+        for last, char, value in [(b'--', b'-', 63), (b'A/', b'A', 62),
+                                  (b'+A', b'A', 63)]:
+            with self.subTest(last=last):
+                expected = (value * 0x41041).to_bytes(3) * 40
+                self.assertEqual(
+                    binascii.a2b_base64(self.type2test(char * 160),
+                                        alphabet=prefix + last), expected)
+        self.assertEqual(
+            binascii.a2b_base64(self.type2test(b'=' * 160),
+                                alphabet=prefix + b'=/'), b'')
+
     def test_ascii85_valid(self):
         # Test Ascii85 with valid data
         ASCII85_PREFIX = b"<~"
