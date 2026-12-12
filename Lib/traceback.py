@@ -10,15 +10,15 @@ import sys
 import textwrap
 import types
 import warnings
-import codeop
 import keyword
-import tokenize
 import io
-import importlib.util
-import pathlib
 
 from contextlib import suppress
 lazy import _colorize
+lazy import codeop
+lazy import importlib.util
+lazy import pathlib
+lazy import tokenize
 
 try:
     from _missing_stdlib_info import _MISSING_STDLIB_MODULE_MESSAGES
