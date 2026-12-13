@@ -1092,6 +1092,38 @@ class UTFBlockEncodeTest(unittest.TestCase):
                                 ref(text, enc + ':surrogatepass'))
 
 
+class UTF32BlockDecodeTest(unittest.TestCase):
+    # Long input takes the block path of the UTF-32 decoder.
+    def test_block_decode(self):
+        for enc in ('utf-32-le', 'utf-32-be'):
+            for base in ('a', '\xe9', '\u4e2d', '\U0001f600'):
+                for n in (16, 17, 18, 33, 34, 100):
+                    text = base * n
+                    data = text.encode(enc)
+                    self.assertEqual(data.decode(enc), text)
+                    self.assertEqual(data[:-1].decode(enc, 'ignore'),
+                                     text[:-1])
+                    # a character wider than the rest, near block edges
+                    for pos in {0, 15, 16, 17, n - 2, n - 1} & set(range(n)):
+                        for bad in ('\xff', '\u0100', '\U00010000'):
+                            t = text[:pos] + bad + text[pos + 1:]
+                            self.assertEqual(t.encode(enc).decode(enc), t)
+                        # surrogate and out of range code points
+                        for cp, reason in ((0xdc80, 'surrogate'),
+                                           (0x110000, 'range')):
+                            raw = bytearray(data)
+                            byteorder = 'little' if enc.endswith('le') else 'big'
+                            raw[pos*4:pos*4+4] = cp.to_bytes(4, byteorder)
+                            with self.assertRaises(UnicodeDecodeError) as cm:
+                                bytes(raw).decode(enc)
+                            self.assertEqual(cm.exception.start, pos * 4)
+                            self.assertEqual(cm.exception.end, pos * 4 + 4)
+                            self.assertIn(reason, cm.exception.reason)
+                            self.assertEqual(
+                                bytes(raw).decode(enc, 'replace'),
+                                text[:pos] + '\ufffd' + text[pos + 1:])
+
+
 class UTF16ExTest(unittest.TestCase):
 
     def test_errors(self):
