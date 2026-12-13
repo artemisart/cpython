@@ -1455,6 +1455,31 @@ class LongTest(unittest.TestCase):
                             self.assertEqual(
                                 int.from_bytes(x.to_bytes(n, order), order), x)
 
+    def test_from_bytes_blocks(self):
+        # from_bytes() reads 15 bytes per 4 digits: check lengths around
+        # the groups against a byte loop, with leading zeros and signed.
+        def reference(b, order, signed):
+            if order == 'big':
+                b = b[::-1]
+            x = sum(v << (8 * i) for i, v in enumerate(b))
+            if signed and b and b[-1] >= 0x80:
+                x -= 1 << (8 * len(b))
+            return x
+
+        for n in list(range(1, 50)) + [64, 100]:
+            for fill in (0x00, 0xff, None):
+                for lead in (b'', b'\0', b'\0\0\0\0\0'):
+                    b = bytes(random.getrandbits(8) if fill is None else fill
+                              for _ in range(n))
+                    if fill is None:
+                        b = b[:-1] + bytes([b[-1] | 1])
+                    for order in ('little', 'big'):
+                        data = b + lead if order == 'little' else lead + b
+                        for signed in (False, True):
+                            self.assertEqual(
+                                int.from_bytes(data, order, signed=signed),
+                                reference(data, order, signed))
+
     def test_from_bytes(self):
         def check(tests, byteorder, signed=False):
             def equivalent_python(byte_array, byteorder, signed=False):

@@ -997,7 +997,15 @@ _PyLong_NumBits(PyObject *vv)
     return result;
 }
 
-/* Store 8 bytes of an integer with the given byte order. */
+/* Load or store 8 bytes as an integer with the given byte order. */
+static inline uint64_t
+load_u64(const unsigned char *p, int little_endian)
+{
+    uint64_t w;
+    memcpy(&w, p, sizeof(w));
+    return little_endian == PY_LITTLE_ENDIAN ? w : _Py_bswap64(w);
+}
+
 static inline void
 store_u64(unsigned char *p, uint64_t w, int little_endian)
 {
@@ -1005,6 +1013,27 @@ store_u64(unsigned char *p, uint64_t w, int little_endian)
         w = _Py_bswap64(w);
     }
     memcpy(p, &w, sizeof(w));
+}
+
+/* Convert the first groups of 15 bytes of a non-negative number, starting
+   at its least significant byte, to 4 digits each. Return the number of
+   bytes used. 15 bytes are exactly 4 digits, and are taken in two 8-byte
+   loads that overlap by one byte. */
+static Py_NO_INLINE size_t
+bytes_to_digits(digit *d, const unsigned char *p, size_t n, int little_endian)
+{
+    const int incr = little_endian ? 1 : -1;
+    size_t i;
+    for (i = 0; i + 15 <= n; i += 15, p += 15 * incr, d += 4) {
+        const unsigned char *q = little_endian ? p : p - 7;
+        uint64_t lo = load_u64(q, little_endian);
+        uint64_t hi = load_u64(q + 7 * incr, little_endian);
+        d[0] = (digit)(lo & PyLong_MASK);
+        d[1] = (digit)((lo >> 30) & PyLong_MASK);
+        d[2] = (digit)((hi >> 4) & PyLong_MASK);
+        d[3] = (digit)(hi >> 34);
+    }
+    return i;
 }
 
 PyObject *
@@ -1076,7 +1105,14 @@ _PyLong_FromByteArray(const unsigned char* bytes, size_t n,
         unsigned int accumbits = 0;             /* number of bits in accum */
         const unsigned char* p = pstartbyte;
 
-        for (i = 0; i < numsignificantbytes; ++i, p += incr) {
+        i = 0;
+        if (!is_signed && numsignificantbytes >= 15) {
+            i = bytes_to_digits(v->long_value.ob_digit, pstartbyte,
+                                numsignificantbytes, little_endian);
+            idigit = i / 15 * 4;
+            p += i * incr;
+        }
+        for (; i < numsignificantbytes; ++i, p += incr) {
             twodigits thisbyte = *p;
             /* Compute correction for 2's comp, if needed. */
             if (is_signed) {
