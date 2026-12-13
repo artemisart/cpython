@@ -737,3 +737,65 @@ _Py_bytes_isascii(const char *cptr, Py_ssize_t len)
     }
     Py_RETURN_TRUE;
 }
+
+/* Count the bytes that repr() has to quote or escape.  The block loop has a
+   constant trip count, so that the compiler vectorizes it. */
+#define REPR_BLOCK 64
+
+typedef struct {
+    Py_ssize_t squotes, dquotes, backslashes, controls, whitespace;
+} repr_counts;
+
+static inline Py_ALWAYS_INLINE void
+repr_count_block(const unsigned char *s, int n, repr_counts *counts)
+{
+    /* The counters cannot overflow: n <= REPR_BLOCK < 256 */
+    unsigned char sq = 0, dq = 0, bs = 0, ctl = 0, ws = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned char c = s[i];
+        sq += (c == '\'');
+        dq += (c == '"');
+        bs += (c == '\\');
+        ctl += (c < ' ') | (c >= 0x7f);
+        ws += (c == '\t') | (c == '\n') | (c == '\r');
+    }
+    counts->squotes += sq;
+    counts->dquotes += dq;
+    counts->backslashes += bs;
+    counts->controls += ctl;
+    counts->whitespace += ws;
+}
+
+/* Return size + the length of the repr() of an ASCII string or of a bytes
+   object, without the quotes.  Set *squotes and *dquotes to the number of
+   quote characters.  Return -1 if the result does not fit in Py_ssize_t. */
+Py_ssize_t
+_Py_bytes_repr_size(const char *data, Py_ssize_t len, Py_ssize_t size,
+                    Py_ssize_t *squotes, Py_ssize_t *dquotes)
+{
+    const unsigned char *s = (const unsigned char *)data;
+    repr_counts counts = {0};
+    Py_ssize_t i = 0;
+    for (; len - i >= REPR_BLOCK; i += REPR_BLOCK) {
+        repr_count_block(s + i, REPR_BLOCK, &counts);
+    }
+    repr_count_block(s + i, (int)(len - i), &counts);
+    *squotes = counts.squotes;
+    *dquotes = counts.dquotes;
+
+    /* A byte takes 1 character, 2 for \\ \t \n \r and 4 for \xHH. */
+    Py_ssize_t n2 = counts.backslashes + counts.whitespace;
+    Py_ssize_t n4 = counts.controls - counts.whitespace;
+    if (len > PY_SSIZE_T_MAX - size) {
+        return -1;
+    }
+    size += len;
+    if (n4 > (PY_SSIZE_T_MAX - size) / 3) {
+        return -1;
+    }
+    size += 3 * n4;
+    if (n2 > PY_SSIZE_T_MAX - size) {
+        return -1;
+    }
+    return size + n2;
+}

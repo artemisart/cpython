@@ -199,6 +199,30 @@ class StrTest(string_tests.StringLikeTest,
         self.assertTypedEqual(repr(WithRepr(StrSubclass('<\U0001f40d>'))), '<\U0001f40d>')
         self.assertRaises(TypeError, repr, WithRepr(b'byte-repr'))
 
+    def test_repr_ascii_blocks(self):
+        # repr() counts ASCII characters in blocks: put each ASCII character
+        # at several positions around the block sizes.
+        def expected(s):
+            quote = '"' if "'" in s and '"' not in s else "'"
+            escapes = {'\\': '\\\\', '\t': '\\t', '\n': '\\n', '\r': '\\r',
+                       quote: '\\' + quote}
+            return quote + ''.join(
+                escapes.get(c) or
+                ('\\x%02x' % ord(c) if c < ' ' or c == '\x7f' else c)
+                for c in s) + quote
+        for n in (1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 200):
+            for pos in {0, n // 2, n - 1}:
+                for i in range(128):
+                    s = 'a' * pos + chr(i) + 'a' * (n - pos - 1)
+                    self.assertEqual(repr(s), expected(s))
+        # several special characters in several blocks
+        s = ''.join(map(chr, range(128))) * 3
+        self.assertEqual(repr(s), expected(s))
+        s = "it's " * 30
+        self.assertEqual(repr(s), '"' + s + '"')
+        s += '"'
+        self.assertEqual(repr(s), "'" + s.replace("'", "\\'") + "'")
+
     def test_iterators(self):
         # Make sure unicode objects have an __iter__ method
         it = "\u1111\u2222\u3333".__iter__()
