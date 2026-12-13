@@ -5725,6 +5725,7 @@ v_complement(digit *z, digit *a, Py_ssize_t m)
     }
     assert(i < m);
     z[i] = (0U - a[i]) & PyLong_MASK;
+    _Py_VECTORIZE_LOOP
     for (++i; i < m; ++i) {
         z[i] = a[i] ^ PyLong_MASK;
     }
@@ -5823,14 +5824,17 @@ long_bitwise(PyLongObject *a,
     /* Compute digits for overlap of a and b. */
     switch(op) {
     case '&':
+        _Py_VECTORIZE_LOOP
         for (i = 0; i < size_b; ++i)
             z->long_value.ob_digit[i] = a->long_value.ob_digit[i] & b->long_value.ob_digit[i];
         break;
     case '|':
+        _Py_VECTORIZE_LOOP
         for (i = 0; i < size_b; ++i)
             z->long_value.ob_digit[i] = a->long_value.ob_digit[i] | b->long_value.ob_digit[i];
         break;
     case '^':
+        _Py_VECTORIZE_LOOP
         for (i = 0; i < size_b; ++i)
             z->long_value.ob_digit[i] = a->long_value.ob_digit[i] ^ b->long_value.ob_digit[i];
         break;

@@ -1577,6 +1577,7 @@ array_array_byteswap_impl(arrayobject *self)
     case 1:
         break;
     case 2:
+        _Py_VECTORIZE_LOOP
         for (p = self->ob_item, i = Py_SIZE(self); --i >= 0; p += 2) {
             char p0 = p[0];
             p[0] = p[1];
@@ -1584,6 +1585,7 @@ array_array_byteswap_impl(arrayobject *self)
         }
         break;
     case 4:
+        _Py_VECTORIZE_LOOP
         for (p = self->ob_item, i = Py_SIZE(self); --i >= 0; p += 4) {
             char p0 = p[0];
             char p1 = p[1];
@@ -1595,6 +1597,7 @@ array_array_byteswap_impl(arrayobject *self)
         break;
     case 8:
         if (strcmp(self->ob_descr->typecode, "Zf") != 0) {
+            _Py_VECTORIZE_LOOP
             for (p = self->ob_item, i = Py_SIZE(self); --i >= 0; p += 8) {
                 char p0 = p[0];
                 char p1 = p[1];
