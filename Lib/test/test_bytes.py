@@ -675,6 +675,17 @@ class BaseBytesTest:
             with self.subTest(length=length):
                 self.assertEqual(data.hex(), expected)
 
+    def test_upper_lower_all_bytes(self):
+        # Only ASCII letters change, at every length and alignment.
+        raw = bytes(range(256)) * 2
+        upper = bytes(c - 32 if c in range(97, 123) else c for c in raw)
+        lower = bytes(c + 32 if c in range(65, 91) else c for c in raw)
+        for i in range(256):
+            for n in (0, 1, 15, 16, 17, 31, 33, 64, 100, 256):
+                data = self.type2test(raw[i:i+n])
+                self.assertEqual(data.upper(), upper[i:i+n])
+                self.assertEqual(data.lower(), lower[i:i+n])
+
     def test_hex_nibble_boundaries(self):
         # Test the nibble value boundary at 9/10 (where '9' becomes 'a').
         # SIMD uses signed comparison for efficiency; verify correctness
