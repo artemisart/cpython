@@ -52,6 +52,16 @@ class IntTestCase(unittest.TestCase, HelperMixin):
                 self.helper(expected)
             n = n >> 1
 
+    def test_unaligned_and_truncated_int(self):
+        data = b'i' + struct.pack('<i', -2**31)
+        self.assertEqual(marshal.loads(memoryview(data)), -2**31)
+        self.assertEqual(marshal.load(io.BytesIO(data)), -2**31)
+        for end in range(1, len(data)):
+            with self.assertRaises(EOFError):
+                marshal.loads(memoryview(data)[:end])
+            with self.assertRaises(EOFError):
+                marshal.load(io.BytesIO(data[:end]))
+
     def test_int64(self):
         # Simulate int marshaling with TYPE_INT64.
         maxint64 = (1 << 63) - 1

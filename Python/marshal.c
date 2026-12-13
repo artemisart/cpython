@@ -1262,22 +1262,10 @@ typedef struct {
 } RFILE;
 
 static const char *
-r_string(Py_ssize_t n, RFILE *p)
+r_string_stream(Py_ssize_t n, RFILE *p)
 {
     Py_ssize_t read = -1;
 
-    if (p->ptr != NULL) {
-        /* Fast path for loads() */
-        const char *res = p->ptr;
-        Py_ssize_t left = p->end - p->ptr;
-        if (left < n) {
-            PyErr_SetString(PyExc_EOFError,
-                            "marshal data too short");
-            return NULL;
-        }
-        p->ptr += n;
-        return res;
-    }
     if (p->buf == NULL) {
         p->buf = PyMem_Malloc(n);
         if (p->buf == NULL) {
@@ -1345,6 +1333,24 @@ r_string(Py_ssize_t n, RFILE *p)
     return p->buf;
 }
 
+static inline const char *
+r_string(Py_ssize_t n, RFILE *p)
+{
+    if (p->ptr != NULL) {
+        /* Fast path for loads() */
+        const char *res = p->ptr;
+        Py_ssize_t left = p->end - p->ptr;
+        if (left < n) {
+            PyErr_SetString(PyExc_EOFError,
+                            "marshal data too short");
+            return NULL;
+        }
+        p->ptr += n;
+        return res;
+    }
+    return r_string_stream(n, p);
+}
+
 static int
 r_byte(RFILE *p)
 {
@@ -1397,7 +1403,7 @@ r_short(RFILE *p)
     return x;
 }
 
-static long
+static inline long
 r_long(RFILE *p)
 {
     long x = -1;
