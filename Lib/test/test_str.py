@@ -199,6 +199,51 @@ class StrTest(string_tests.StringLikeTest,
         self.assertTypedEqual(repr(WithRepr(StrSubclass('<\U0001f40d>'))), '<\U0001f40d>')
         self.assertRaises(TypeError, repr, WithRepr(b'byte-repr'))
 
+    def test_repr_ascii_blocks(self):
+        # repr() counts ASCII characters in blocks: put each ASCII character
+        # at several positions around the block sizes.
+        def expected(s):
+            quote = '"' if "'" in s and '"' not in s else "'"
+            escapes = {'\\': '\\\\', '\t': '\\t', '\n': '\\n', '\r': '\\r',
+                       quote: '\\' + quote}
+            return quote + ''.join(
+                escapes.get(c) or
+                ('\\x%02x' % ord(c) if c < ' ' or c == '\x7f' else c)
+                for c in s) + quote
+        for n in (1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 200):
+            for pos in {0, n // 2, n - 1}:
+                for i in range(128):
+                    s = 'a' * pos + chr(i) + 'a' * (n - pos - 1)
+                    self.assertEqual(repr(s), expected(s))
+        # several special characters in several blocks
+        s = ''.join(map(chr, range(128))) * 3
+        self.assertEqual(repr(s), expected(s))
+        s = "it's " * 30
+        self.assertEqual(repr(s), '"' + s + '"')
+        s += '"'
+        self.assertEqual(repr(s), "'" + s.replace("'", "\\'") + "'")
+
+    def test_splitlines_blocks(self):
+        # splitlines() skips text in blocks: put each line break at several
+        # positions around the block size, for every character width.
+        breaks = '\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029'
+        for fill in ('a', '\xe9', '\u0100', '\U00010000'):
+            for n in (0, 1, 15, 16, 17, 31, 32, 33, 50):
+                for b in breaks:
+                    for pos in {0, n // 2, n}:
+                        s = fill * pos + b + fill * (n - pos) + fill
+                        want = [fill * pos, fill * (n - pos) + fill]
+                        self.assertEqual(s.splitlines(), want)
+                        self.assertEqual(s.splitlines(True),
+                                         [want[0] + b, want[1]])
+        s = 'a' * 40 + '\r\n' + 'b' * 40 + '\n\n' + 'c' * 16
+        self.assertEqual(s.splitlines(),
+                         ['a' * 40, 'b' * 40, '', 'c' * 16])
+        self.assertEqual(('a' * 100).splitlines(), ['a' * 100])
+        for c in map(chr, range(0x300)):
+            if c not in breaks:
+                self.assertEqual((c * 40).splitlines(), [c * 40])
+
     def test_iterators(self):
         # Make sure unicode objects have an __iter__ method
         it = "\u1111\u2222\u3333".__iter__()
@@ -649,6 +694,23 @@ class StrTest(string_tests.StringLikeTest,
                     self.checkequal(left + repl + right,
                                     left + delim * 2 + right,
                                     'replace', delim * 2, repl)
+
+    def test_replace_char_blocks(self):
+        # Replacing one character works in blocks after the first match:
+        # put the matches at several positions, with and without a limit.
+        for c in ('a', '\xe9', '\u0100', '\U00010000'):
+            for n in (1, 2, 15, 16, 17, 31, 32, 33, 50):
+                for pos in {0, n // 2, n - 1}:
+                    s = 'x' * pos + c + 'x' * (n - pos - 1) + c
+                    self.assertEqual(s.replace(c, 'y'),
+                                     s.translate({ord(c): 'y'}))
+                    self.assertEqual(s.replace(c, 'y'), s.replace(c, 'y', n + 1))
+                    self.assertEqual(s.replace(c, 'y', 1),
+                                     'x' * pos + 'y' + 'x' * (n - pos - 1) + c)
+                s = c * n
+                self.assertEqual(s.replace(c, 'z'), 'z' * n)
+                self.assertEqual(s.replace(c, 'z', n - 1), 'z' * (n - 1) + c)
+                self.assertEqual(s.replace(c, 'z', 0), s)
 
     @support.cpython_only
     def test_replace_id(self):

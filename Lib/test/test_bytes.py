@@ -999,6 +999,22 @@ class BaseBytesTest:
         self.assertEqual(b.replace(b'i', b'a'), b'massassappa')
         self.assertEqual(b.replace(b'ss', b'x'), b'mixixippi')
 
+    def test_replace_byte_blocks(self):
+        # Replacing one byte works in blocks after the first match: put the
+        # matches at several positions, with and without a limit.
+        for n in (1, 2, 31, 32, 33, 64, 65, 100):
+            for pos in {0, n // 2, n - 1}:
+                b = self.type2test(b'x' * pos + b'a' + b'x' * (n - pos - 1) + b'a')
+                want = b.translate(bytes.maketrans(b'a', b'y'))
+                self.assertEqual(b.replace(b'a', b'y'), want)
+                self.assertEqual(b.replace(b'a', b'y', n + 1), want)
+                self.assertEqual(b.replace(b'a', b'y', 1),
+                                 b'x' * pos + b'y' + b'x' * (n - pos - 1) + b'a')
+            b = self.type2test(b'a' * n)
+            self.assertEqual(b.replace(b'a', b'z'), b'z' * n)
+            self.assertEqual(b.replace(b'a', b'z', n - 1), b'z' * (n - 1) + b'a')
+            self.assertEqual(b.replace(b'a', b'z', 0), b)
+
     def test_replace_count_keyword(self):
         b = self.type2test(b'aa')
         self.assertEqual(b.replace(b'a', b'b', count=0), b'aa')
@@ -2651,6 +2667,31 @@ class AssortedBytesTest(unittest.TestCase):
         self.assertEqual(f(ByteArraySubclass(b"abc")), "ByteArraySubclass(b'abc')")
         self.assertEqual(f(ByteArraySubclass.Nested(b"abc")), "Nested(b'abc')")
         self.assertEqual(f(ByteArraySubclass.Ŭñıçöđë(b"abc")), "Ŭñıçöđë(b'abc')")
+
+    def test_repr_blocks(self):
+        # repr() counts the bytes in blocks: put each byte value at several
+        # positions around the block sizes.
+        def expected(data):
+            quote = '"' if b"'" in data and b'"' not in data else "'"
+            escapes = {'\\': '\\\\', '\t': '\\t', '\n': '\\n', '\r': '\\r',
+                       quote: '\\' + quote}
+            return 'b' + quote + ''.join(
+                escapes.get(c) or
+                ('\\x%02x' % ord(c) if c < ' ' or c >= '\x7f' else c)
+                for c in data.decode('latin-1')) + quote
+        for n in (1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 200):
+            for pos in {0, n // 2, n - 1}:
+                for i in range(256):
+                    data = b'a' * pos + bytes([i]) + b'a' * (n - pos - 1)
+                    self.assertEqual(repr(data), expected(data))
+                    self.assertEqual(repr(bytearray(data)),
+                                     f'bytearray({expected(data)})')
+        data = bytes(range(256)) * 3
+        self.assertEqual(repr(data), expected(data))
+        data = b"it's " * 30
+        self.assertEqual(repr(data), 'b"' + data.decode() + '"')
+        data += b'"'
+        self.assertEqual(repr(data), "b'" + data.decode().replace("'", "\\'") + "'")
 
     @check_bytes_warnings
     def test_bytes_str(self):
