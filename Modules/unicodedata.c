@@ -954,6 +954,10 @@ is_normalized_quickcheck(PyObject *self, PyObject *input, bool nfc, bool k,
     if (PyUnicode_IS_ASCII(input)) {
         return YES;
     }
+    /* All characters below U+0300 are unchanged by NFC. */
+    if (nfc && !k && PyUnicode_KIND(input) == PyUnicode_1BYTE_KIND) {
+        return YES;
+    }
 
     Py_ssize_t i, len;
     int kind;
