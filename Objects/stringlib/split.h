@@ -326,6 +326,45 @@ STRINGLIB(rsplit)(PyObject* str_obj,
     return NULL;
 }
 
+/* Same as STRINGLIB_ISLINEBREAK(), but without table lookup or branch, so
+   that the compiler can vectorize a loop that calls it. */
+Py_LOCAL_INLINE(int)
+STRINGLIB(is_linebreak_block)(STRINGLIB_CHAR c)
+{
+#if STRINGLIB_IS_UNICODE
+    int r = ((STRINGLIB_CHAR)(c - 0x0a) < 4) | ((STRINGLIB_CHAR)(c - 0x1c) < 3)
+            | (c == 0x85);
+#  if STRINGLIB_SIZEOF_CHAR > 1
+    r |= (c == 0x2028) | (c == 0x2029);
+#  endif
+    return r;
+#else
+    return STRINGLIB_ISLINEBREAK(c);
+#endif
+}
+
+#define SPLITLINES_BLOCK 16
+
+/* Return the index of the first line break at or after i, or str_len. */
+Py_LOCAL_INLINE(Py_ssize_t)
+STRINGLIB(find_linebreak)(const STRINGLIB_CHAR* str, Py_ssize_t i,
+                          Py_ssize_t str_len)
+{
+    /* Skip blocks without line break.  The inner loop has a constant trip
+       count and no early exit, so that the compiler vectorizes it. */
+    while (str_len - i >= SPLITLINES_BLOCK) {
+        int found = 0;
+        for (int k = 0; k < SPLITLINES_BLOCK; k++)
+            found |= STRINGLIB(is_linebreak_block)(str[i + k]);
+        if (found)
+            break;
+        i += SPLITLINES_BLOCK;
+    }
+    while (i < str_len && !STRINGLIB_ISLINEBREAK(str[i]))
+        i++;
+    return i;
+}
+
 Py_LOCAL_INLINE(PyObject *)
 STRINGLIB(splitlines)(PyObject* str_obj,
                      const STRINGLIB_CHAR* str, Py_ssize_t str_len,
@@ -351,8 +390,7 @@ STRINGLIB(splitlines)(PyObject* str_obj,
         Py_ssize_t eol;
 
         /* Find a line and append it */
-        while (i < str_len && !STRINGLIB_ISLINEBREAK(str[i]))
-            i++;
+        i = STRINGLIB(find_linebreak)(str, i, str_len);
 
         /* Skip the line break reading CRLF as one line break */
         eol = i;

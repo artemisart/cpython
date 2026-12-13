@@ -223,6 +223,27 @@ class StrTest(string_tests.StringLikeTest,
         s += '"'
         self.assertEqual(repr(s), "'" + s.replace("'", "\\'") + "'")
 
+    def test_splitlines_blocks(self):
+        # splitlines() skips text in blocks: put each line break at several
+        # positions around the block size, for every character width.
+        breaks = '\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029'
+        for fill in ('a', '\xe9', '\u0100', '\U00010000'):
+            for n in (0, 1, 15, 16, 17, 31, 32, 33, 50):
+                for b in breaks:
+                    for pos in {0, n // 2, n}:
+                        s = fill * pos + b + fill * (n - pos) + fill
+                        want = [fill * pos, fill * (n - pos) + fill]
+                        self.assertEqual(s.splitlines(), want)
+                        self.assertEqual(s.splitlines(True),
+                                         [want[0] + b, want[1]])
+        s = 'a' * 40 + '\r\n' + 'b' * 40 + '\n\n' + 'c' * 16
+        self.assertEqual(s.splitlines(),
+                         ['a' * 40, 'b' * 40, '', 'c' * 16])
+        self.assertEqual(('a' * 100).splitlines(), ['a' * 100])
+        for c in map(chr, range(0x300)):
+            if c not in breaks:
+                self.assertEqual((c * 40).splitlines(), [c * 40])
+
     def test_iterators(self):
         # Make sure unicode objects have an __iter__ method
         it = "\u1111\u2222\u3333".__iter__()
