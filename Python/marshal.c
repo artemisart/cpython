@@ -1642,30 +1642,29 @@ r_read_ref(RFILE *p)
     return Py_NewRef(v);
 }
 
-static PyObject *r_object_impl(RFILE *);
+static PyObject *r_object_impl(RFILE *, int);
 
 static inline PyObject *
 r_object(RFILE *p)
 {
     /* References are leaves. Avoid entering the recursive reader for
        them, but let it diagnose excessive nesting as usual. */
-    if (p->ptr != NULL && p->ptr < p->end && *p->ptr == TYPE_REF &&
-        p->depth < MAX_MARSHAL_STACK_DEPTH) {
-        p->ptr++;
+    int code = r_byte(p);
+    if ((code & ~FLAG_REF) == TYPE_REF && p->depth < MAX_MARSHAL_STACK_DEPTH) {
         return r_read_ref(p);
     }
-    return r_object_impl(p);
+    return r_object_impl(p, code);
 }
 
 static PyObject *
-r_object_impl(RFILE *p)
+r_object_impl(RFILE *p, int code)
 {
     /* NULL is a valid return value, it does not necessarily means that
        an exception is set. */
     PyObject *v, *v2;
     Py_ssize_t idx = 0;
     long i, n;
-    int type, code = r_byte(p);
+    int type;
     int flag, is_interned = 0;
     PyObject *retval = NULL;
 
@@ -2187,10 +2186,6 @@ r_object_impl(RFILE *p)
             Py_XDECREF(exceptiontable);
         }
         retval = v;
-        break;
-
-    case TYPE_REF:
-        retval = r_read_ref(p);
         break;
 
     case TYPE_SLICE:
