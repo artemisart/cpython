@@ -51,6 +51,7 @@ PyAPI_FUNC(PyObject *) _PyUnicode_Repeat(PyObject *str, Py_ssize_t len);
         Py_ssize_t n = (_end) - (_iter);                \
         const from_type *_unrolled_end =                \
             _iter + _Py_SIZE_ROUND_DOWN(n, 4);          \
+        _Py_VECTORIZE_LOOP                              \
         while (_iter < (_unrolled_end)) {               \
             _to[0] = (to_type) _iter[0];                \
             _to[1] = (to_type) _iter[1];                \
@@ -81,6 +82,7 @@ _PyUnicode_Fill(int kind, void *data, Py_UCS4 value,
         Py_UCS2 ch = (Py_UCS2)value;
         Py_UCS2 *to = (Py_UCS2 *)data + start;
         const Py_UCS2 *end = to + length;
+        _Py_VECTORIZE_LOOP
         for (; to < end; ++to) *to = ch;
         break;
     }
@@ -89,6 +91,7 @@ _PyUnicode_Fill(int kind, void *data, Py_UCS4 value,
         Py_UCS4 ch = value;
         Py_UCS4 * to = (Py_UCS4 *)data + start;
         const Py_UCS4 *end = to + length;
+        _Py_VECTORIZE_LOOP
         for (; to < end; ++to) *to = ch;
         break;
     }

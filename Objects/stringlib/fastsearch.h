@@ -760,6 +760,7 @@ STRINGLIB(count_char_no_maxcount)(const STRINGLIB_CHAR *s, Py_ssize_t n,
    As a result, the compiler is able to vectorize the loop. */
 {
     Py_ssize_t count = 0;
+    _Py_VECTORIZE_LOOP
     for (Py_ssize_t i = 0; i < n; i++) {
         if (s[i] == p0) {
             count++;

@@ -303,6 +303,16 @@ extern "C" {
 #define _Py_COMP_DIAG_POP
 #endif
 
+/* _Py_VECTORIZE_LOOP: put before a loop which must be vectorized even if it is
+ * mostly short in the PGO training run.  Otherwise Clang does not vectorize
+ * loops which run for less than 16 iterations on average in the profile. */
+#if defined(__clang__) && defined(__OPTIMIZE__)
+#  define _Py_VECTORIZE_LOOP _Pragma("clang loop vectorize(enable)")
+#else
+#  define _Py_VECTORIZE_LOOP
+#endif
+
+
 /* _Py_HOT_FUNCTION
  * The hot attribute on a function is used to inform the compiler that the
  * function is a hot spot of the compiled program. The function is optimized
