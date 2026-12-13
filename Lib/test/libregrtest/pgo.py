@@ -29,6 +29,7 @@ PGO_TESTS = [
     'test_itertools',
     'test_json',
     'test_long',
+    'test_long_inputs',
     'test_lzma',
     'test_math',
     'test_memoryview',
