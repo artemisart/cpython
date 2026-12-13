@@ -997,6 +997,47 @@ _PyLong_NumBits(PyObject *vv)
     return result;
 }
 
+#if PYLONG_BITS_IN_DIGIT == 30
+/* Load or store 8 bytes as an integer with the given byte order. */
+static inline uint64_t
+load_u64(const unsigned char *p, int little_endian)
+{
+    uint64_t w;
+    memcpy(&w, p, sizeof(w));
+    return little_endian == PY_LITTLE_ENDIAN ? w : _Py_bswap64(w);
+}
+
+static inline void
+store_u64(unsigned char *p, uint64_t w, int little_endian)
+{
+    if (little_endian != PY_LITTLE_ENDIAN) {
+        w = _Py_bswap64(w);
+    }
+    memcpy(p, &w, sizeof(w));
+}
+
+/* Convert the first groups of 15 bytes of a non-negative number, starting
+   at its least significant byte, to 4 digits each. Return the number of
+   bytes used. 15 bytes are exactly 4 digits, and are taken in two 8-byte
+   loads that overlap by one byte. */
+static Py_NO_INLINE size_t
+bytes_to_digits(digit *d, const unsigned char *p, size_t n, int little_endian)
+{
+    const int incr = little_endian ? 1 : -1;
+    size_t i;
+    for (i = 0; i + 15 <= n; i += 15, p += 15 * incr, d += 4) {
+        const unsigned char *q = little_endian ? p : p - 7;
+        uint64_t lo = load_u64(q, little_endian);
+        uint64_t hi = load_u64(q + 7 * incr, little_endian);
+        d[0] = (digit)(lo & PyLong_MASK);
+        d[1] = (digit)((lo >> 30) & PyLong_MASK);
+        d[2] = (digit)((hi >> 4) & PyLong_MASK);
+        d[3] = (digit)(hi >> 34);
+    }
+    return i;
+}
+#endif
+
 PyObject *
 _PyLong_FromByteArray(const unsigned char* bytes, size_t n,
                       int little_endian, int is_signed)
@@ -1066,7 +1107,16 @@ _PyLong_FromByteArray(const unsigned char* bytes, size_t n,
         unsigned int accumbits = 0;             /* number of bits in accum */
         const unsigned char* p = pstartbyte;
 
-        for (i = 0; i < numsignificantbytes; ++i, p += incr) {
+        i = 0;
+#if PYLONG_BITS_IN_DIGIT == 30
+        if (!is_signed && numsignificantbytes >= 15) {
+            i = bytes_to_digits(v->long_value.ob_digit, pstartbyte,
+                                numsignificantbytes, little_endian);
+            idigit = i / 15 * 4;
+            p += (Py_ssize_t)i * incr;
+        }
+#endif
+        for (; i < numsignificantbytes; ++i, p += incr) {
             twodigits thisbyte = *p;
             /* Compute correction for 2's comp, if needed. */
             if (is_signed) {
@@ -1162,7 +1212,32 @@ _PyLong_AsByteArray(PyLongObject* v,
     accum = 0;
     accumbits = 0;
     carry = do_twos_comp ? 1 : 0;
-    for (i = 0; i < ndigits; ++i) {
+    i = 0;
+#if PYLONG_BITS_IN_DIGIT == 30
+    if (ndigits > 4 && !do_twos_comp) {
+        /* 4 digits are exactly 15 bytes, so no bits carry over to the next
+           group.  Each group is stored as two 8-byte words, the second of
+           which spills one byte into the next group (it is overwritten
+           later; the 16 bytes of room are checked here). */
+        const digit *d = v->long_value.ob_digit;
+        for (; i + 4 < ndigits && j + 16 <= n; i += 4, j += 15) {
+            uint64_t lo = (uint64_t)d[i] | (uint64_t)d[i+1] << 30
+                          | (uint64_t)d[i+2] << 60;
+            uint64_t hi = (uint64_t)(d[i+2] >> 4) | (uint64_t)d[i+3] << 26;
+            if (little_endian) {
+                store_u64(p, lo, 1);
+                store_u64(p + 8, hi, 1);
+                p += 15;
+            }
+            else {
+                store_u64(p - 7, lo, 0);
+                store_u64(p - 15, hi, 0);
+                p -= 15;
+            }
+        }
+    }
+#endif
+    for (; i < ndigits; ++i) {
         digit thisdigit = v->long_value.ob_digit[i];
         if (do_twos_comp) {
             thisdigit = (thisdigit ^ PyLong_MASK) + carry;
@@ -3873,6 +3948,69 @@ long_hash(PyObject *obj)
 }
 
 
+/* Number of digits per step of the vectorizable loops in x_add and x_sub.
+   The loops have a constant trip count and read their input into local
+   arrays so that compilers vectorize them without runtime checks. */
+#define LONG_BLOCK 16
+
+/* Set z[0:n] to the low digits of a[0:n] + b[0:n], for n > LONG_BLOCK, and
+   return the number of digits done, which is at least 1 (the last few digits,
+   or all after the first, are left to the caller if a second-order carry shows
+   up).
+
+   With t[i] = a[i] + b[i], digit i of the sum is (t[i] & MASK) + (t[i-1] >>
+   SHIFT) if the carry out of digit i-1 is not itself changed by a carry in.
+   That is the case unless this sum is more than MASK, which is detected for
+   a block of digits at once, so there is no carry chain within the block. */
+static Py_NO_INLINE Py_ssize_t
+x_add_blocks(digit *z, const digit *a, const digit *b, Py_ssize_t n)
+{
+    Py_ssize_t i;
+    z[0] = (a[0] + b[0]) & PyLong_MASK;
+    for (i = 1; i + LONG_BLOCK <= n; i += LONG_BLOCK) {
+        digit da[LONG_BLOCK + 1], db[LONG_BLOCK + 1], s[LONG_BLOCK];
+        digit overflow = 0;
+        memcpy(da, a + i - 1, sizeof(da));
+        memcpy(db, b + i - 1, sizeof(db));
+        for (int k = 0; k < LONG_BLOCK; k++) {
+            s[k] = ((da[k+1] + db[k+1]) & PyLong_MASK)
+                   + ((da[k] + db[k]) >> PyLong_SHIFT);
+            overflow |= s[k];
+        }
+        if (overflow >> PyLong_SHIFT) {
+            break;
+        }
+        memcpy(z + i, s, sizeof(s));
+    }
+    return i;
+}
+
+/* Same for a[0:n] - b[0:n], with the borrow of digit i-1 being bit
+   PyLong_SHIFT of a[i-1] - b[i-1]. A second-order borrow makes the
+   digit wrap around to a value above PyLong_MASK. */
+static Py_NO_INLINE Py_ssize_t
+x_sub_blocks(digit *z, const digit *a, const digit *b, Py_ssize_t n)
+{
+    Py_ssize_t i;
+    z[0] = (a[0] - b[0]) & PyLong_MASK;
+    for (i = 1; i + LONG_BLOCK <= n; i += LONG_BLOCK) {
+        digit da[LONG_BLOCK + 1], db[LONG_BLOCK + 1], s[LONG_BLOCK];
+        digit overflow = 0;
+        memcpy(da, a + i - 1, sizeof(da));
+        memcpy(db, b + i - 1, sizeof(db));
+        for (int k = 0; k < LONG_BLOCK; k++) {
+            s[k] = ((da[k+1] - db[k+1]) & PyLong_MASK)
+                   - (((da[k] - db[k]) >> PyLong_SHIFT) & 1);
+            overflow |= s[k];
+        }
+        if (overflow >> PyLong_SHIFT) {
+            break;
+        }
+        memcpy(z + i, s, sizeof(s));
+    }
+    return i;
+}
+
 /* Add the absolute values of two integers. */
 
 static PyLongObject *
@@ -3899,10 +4037,28 @@ x_add(PyLongObject *a, PyLongObject *b)
     z = long_alloc(size_a + extra_digit);
     if (z == NULL)
         return NULL;
-    for (i = 0; i < size_b; ++i) {
+    i = 0;
+    if (size_b > LONG_BLOCK) {
+        i = x_add_blocks(z->long_value.ob_digit, a->long_value.ob_digit,
+                         b->long_value.ob_digit, size_b);
+        carry = (a->long_value.ob_digit[i-1] + b->long_value.ob_digit[i-1])
+                >> PyLong_SHIFT;
+    }
+    for (; i < size_b; ++i) {
         carry += a->long_value.ob_digit[i] + b->long_value.ob_digit[i];
         z->long_value.ob_digit[i] = carry & PyLong_MASK;
         carry >>= PyLong_SHIFT;
+    }
+    if (size_a - i >= LONG_BLOCK) {
+        /* Once the carry is gone, the rest of a is copied. */
+        for (; carry && i < size_a; ++i) {
+            carry += a->long_value.ob_digit[i];
+            z->long_value.ob_digit[i] = carry & PyLong_MASK;
+            carry >>= PyLong_SHIFT;
+        }
+        memcpy(z->long_value.ob_digit + i, a->long_value.ob_digit + i,
+               (size_a - i) * sizeof(digit));
+        i = size_a;
     }
     for (; i < size_a; ++i) {
         carry += a->long_value.ob_digit[i];
@@ -3953,13 +4109,32 @@ x_sub(PyLongObject *a, PyLongObject *b)
     z = long_alloc(size_a);
     if (z == NULL)
         return NULL;
-    for (i = 0; i < size_b; ++i) {
+    i = 0;
+    if (size_b > LONG_BLOCK) {
+        i = x_sub_blocks(z->long_value.ob_digit, a->long_value.ob_digit,
+                         b->long_value.ob_digit, size_b);
+        borrow = ((a->long_value.ob_digit[i-1] - b->long_value.ob_digit[i-1])
+                  >> PyLong_SHIFT) & 1;
+    }
+    for (; i < size_b; ++i) {
         /* The following assumes unsigned arithmetic
            works module 2**N for some N>PyLong_SHIFT. */
         borrow = a->long_value.ob_digit[i] - b->long_value.ob_digit[i] - borrow;
         z->long_value.ob_digit[i] = borrow & PyLong_MASK;
         borrow >>= PyLong_SHIFT;
         borrow &= 1; /* Keep only one sign bit */
+    }
+    if (size_a - i >= LONG_BLOCK) {
+        /* Once the borrow is gone, the rest of a is copied. */
+        for (; borrow && i < size_a; ++i) {
+            borrow = a->long_value.ob_digit[i] - borrow;
+            z->long_value.ob_digit[i] = borrow & PyLong_MASK;
+            borrow >>= PyLong_SHIFT;
+            borrow &= 1;
+        }
+        memcpy(z->long_value.ob_digit + i, a->long_value.ob_digit + i,
+               (size_a - i) * sizeof(digit));
+        i = size_a;
     }
     for (; i < size_a; ++i) {
         borrow = a->long_value.ob_digit[i] - borrow;

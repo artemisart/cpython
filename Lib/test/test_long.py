@@ -1433,6 +1433,53 @@ class LongTest(unittest.TestCase):
         self.assertEqual((0).to_bytes(1, SubStr('big')), b'\x00')
         self.assertEqual((0).to_bytes(0, SubStr('little')), b'')
 
+    def test_to_bytes_blocks(self):
+        # to_bytes() stores 15 bytes per 4 digits: check lengths around
+        # the groups, with and without room to spare, against a byte loop.
+        def reference(x, n, order):
+            b = bytes((x >> (8 * i)) & 0xff for i in range(n))
+            return b if order == 'little' else b[::-1]
+
+        for ndigits in (1, 4, 5, 8, 9, 13, 17, 40):
+            for x in (random.getrandbits(SHIFT * ndigits) | 1 << (SHIFT * ndigits - 1),
+                      (1 << (SHIFT * ndigits)) - 1):
+                size = (x.bit_length() + 7) // 8
+                for n in range(max(size - 2, 0), size + 18):
+                    for order in ('little', 'big'):
+                        if n < size:
+                            with self.assertRaises(OverflowError):
+                                x.to_bytes(n, order)
+                        else:
+                            self.assertEqual(x.to_bytes(n, order),
+                                             reference(x, n, order))
+                            self.assertEqual(
+                                int.from_bytes(x.to_bytes(n, order), order), x)
+
+    def test_from_bytes_blocks(self):
+        # from_bytes() reads 15 bytes per 4 digits: check lengths around
+        # the groups against a byte loop, with leading zeros and signed.
+        def reference(b, order, signed):
+            if order == 'big':
+                b = b[::-1]
+            x = sum(v << (8 * i) for i, v in enumerate(b))
+            if signed and b and b[-1] >= 0x80:
+                x -= 1 << (8 * len(b))
+            return x
+
+        for n in list(range(1, 50)) + [64, 100]:
+            for fill in (0x00, 0xff, None):
+                for lead in (b'', b'\0', b'\0\0\0\0\0'):
+                    b = bytes(random.getrandbits(8) if fill is None else fill
+                              for _ in range(n))
+                    if fill is None:
+                        b = b[:-1] + bytes([b[-1] | 1])
+                    for order in ('little', 'big'):
+                        data = b + lead if order == 'little' else lead + b
+                        for signed in (False, True):
+                            self.assertEqual(
+                                int.from_bytes(data, order, signed=signed),
+                                reference(data, order, signed))
+
     def test_from_bytes(self):
         def check(tests, byteorder, signed=False):
             def equivalent_python(byte_array, byteorder, signed=False):
@@ -1739,6 +1786,48 @@ class LongTest(unittest.TestCase):
         x = (MASK//2) * (MASK+1)
         x2 = (MASK//2 + 1) * (MASK+1)
         self.assertEqual(x + x2, MASK * (MASK + 1))
+
+    def test_long_add_sub_blocks(self):
+        # x_add() and x_sub() work on blocks of digits: check lengths
+        # around the block size, carries and borrows that run through
+        # the digits, and a carry that dies in the longer operand.
+        def reference(x, y, sign):
+            # x + sign*y, one digit at a time (x >= y if sign < 0)
+            r = carry = 0
+            for i in range(0, x.bit_length() + SHIFT, SHIFT):
+                s = ((x >> i) & MASK) + sign * ((y >> i) & MASK) + carry
+                r |= (s & MASK) << i
+                carry = s >> SHIFT
+            return r
+
+        def make(n, kind, p):
+            d = [0] * n
+            if kind == 0:
+                d = [random.getrandbits(SHIFT) for _ in range(n)]
+            elif kind == 1:
+                d = [MASK] * n
+            elif kind == 2:
+                d = [MASK] * n
+                d[p] = 0
+            else:
+                d[p] = 1
+            d[-1] = d[-1] or 1
+            return sum(v << (SHIFT * i) for i, v in enumerate(d))
+
+        sizes = (1, 2, 15, 16, 17, 18, 32, 33, 34, 50)
+        for n in sizes:
+            for m in sizes:
+                if m > n:
+                    continue
+                for p in range(m):
+                    for x in (make(n, 0, p), make(n, 1, p), make(n, 2, p),
+                              make(n, 3, p)):
+                        for y in (make(m, 0, p), make(m, 1, p), make(m, 3, p)):
+                            big, small = max(x, y), min(x, y)
+                            self.assertEqual(x + y, reference(big, small, 1))
+                            self.assertEqual(x - y, reference(big, small, -1)
+                                             * (1 if x >= y else -1))
+                            self.assertEqual(-x + y, -(x - y))
 
     def test_karatsuba_single_digit_parts(self):
         # gh-100687: k_mul() adds the halves of its operands with x_add(),
