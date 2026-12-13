@@ -473,9 +473,23 @@ stringlib_replace_single_character_in_place(PyObject *self,
 
     /* change everything in-place, starting with this one */
     start =  result_s + (next - self_s);
+    end = result_s + self_len;
+
+    if (maxcount >= end - start) {
+        /* No limit: replace without searching.  The inner loop has a
+           constant trip count, so that the compiler vectorizes it. */
+        for (; end - start >= 32; start += 32) {
+            for (int k = 0; k < 32; k++) {
+                start[k] = (start[k] == from_c) ? to_c : start[k];
+            }
+        }
+        for (; start != end; start++) {
+            *start = (*start == from_c) ? to_c : *start;
+        }
+        return result;
+    }
     *start = to_c;
     start++;
-    end = result_s + self_len;
 
     while (--maxcount > 0) {
         next = findchar(start, end - start, from_c);

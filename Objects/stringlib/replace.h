@@ -8,6 +8,20 @@ Py_LOCAL_INLINE(void)
 STRINGLIB(replace_1char_inplace)(STRINGLIB_CHAR* s, STRINGLIB_CHAR* end,
                                  Py_UCS4 u1, Py_UCS4 u2, Py_ssize_t maxcount)
 {
+    if (maxcount >= end - s) {
+        /* No limit: replace without searching.  The inner loop has a
+           constant trip count, so that the compiler vectorizes it. */
+        STRINGLIB_CHAR c1 = (STRINGLIB_CHAR)u1, c2 = (STRINGLIB_CHAR)u2;
+        for (; end - s >= 16; s += 16) {
+            for (int k = 0; k < 16; k++) {
+                s[k] = (s[k] == c1) ? c2 : s[k];
+            }
+        }
+        for (; s != end; s++) {
+            *s = (*s == c1) ? c2 : *s;
+        }
+        return;
+    }
     *s = u2;
     while (--maxcount && ++s != end) {
         /* Find the next character to be replaced.

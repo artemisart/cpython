@@ -682,6 +682,23 @@ class StrTest(string_tests.StringLikeTest,
                                     left + delim * 2 + right,
                                     'replace', delim * 2, repl)
 
+    def test_replace_char_blocks(self):
+        # Replacing one character works in blocks after the first match:
+        # put the matches at several positions, with and without a limit.
+        for c in ('a', '\xe9', '\u0100', '\U00010000'):
+            for n in (1, 2, 15, 16, 17, 31, 32, 33, 50):
+                for pos in {0, n // 2, n - 1}:
+                    s = 'x' * pos + c + 'x' * (n - pos - 1) + c
+                    self.assertEqual(s.replace(c, 'y'),
+                                     s.translate({ord(c): 'y'}))
+                    self.assertEqual(s.replace(c, 'y'), s.replace(c, 'y', n + 1))
+                    self.assertEqual(s.replace(c, 'y', 1),
+                                     'x' * pos + 'y' + 'x' * (n - pos - 1) + c)
+                s = c * n
+                self.assertEqual(s.replace(c, 'z'), 'z' * n)
+                self.assertEqual(s.replace(c, 'z', n - 1), 'z' * (n - 1) + c)
+                self.assertEqual(s.replace(c, 'z', 0), s)
+
     @support.cpython_only
     def test_replace_id(self):
         pattern = 'abc'
