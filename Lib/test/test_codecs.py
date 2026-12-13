@@ -1060,6 +1060,38 @@ class UTF7Test(ReadTest, unittest.TestCase):
                 self.assertEqual(raw.decode('utf-7', 'replace'), expected)
 
 
+class UTFBlockEncodeTest(unittest.TestCase):
+    # Long strings take block paths in the UTF-16/32 encoders.
+    def test_block_encode(self):
+        def ref(text, enc):
+            # one char at a time, which avoids the block paths
+            errors = 'strict'
+            if ':' in enc:
+                enc, errors = enc.split(':')
+            return b''.join(c.encode(enc, errors) for c in text)
+        for enc in ('utf-16-le', 'utf-16-be', 'utf-32-le', 'utf-32-be'):
+            for base in ('a', '\xe9', '\u4e2d', '\U0001f600'):
+                for n in (63, 64, 65, 127, 128, 129, 300):
+                    text = base * n
+                    self.assertEqual(text.encode(enc), ref(text, enc))
+                    # an astral char hiding in BMP text
+                    mixed = '\u4e2d' * n + '\U0001f600' + 'x'
+                    self.assertEqual(mixed.encode(enc), ref(mixed, enc))
+                    for pos in (0, 1, n // 2, n - 1):
+                        # lone surrogate, also in a UCS2 or UCS4 string
+                        for wide in ('\u4e2d', '\U0001f600'):
+                            text = list(wide * n)
+                            text[pos] = '\udc80'
+                            text = ''.join(text)
+                            with self.assertRaises(UnicodeEncodeError) as cm:
+                                text.encode(enc)
+                            self.assertEqual(cm.exception.start, pos)
+                            self.assertEqual(cm.exception.end, pos + 1)
+                            self.assertEqual(
+                                text.encode(enc, 'surrogatepass'),
+                                ref(text, enc + ':surrogatepass'))
+
+
 class UTF16ExTest(unittest.TestCase):
 
     def test_errors(self):
