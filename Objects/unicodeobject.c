@@ -5875,6 +5875,47 @@ PyUnicode_DecodeUTF32(const char *s,
     return PyUnicode_DecodeUTF32Stateful(s, size, errors, byteorder, NULL);
 }
 
+/* Decode blocks of 16 UTF-32 characters with loops of constant length, which
+   compilers vectorize even when profile data says that the input is usually
+   short.  Stop before a block with a character that the writer cannot store
+   or a surrogate (for kinds above 1 byte), leaving it for the caller's
+   scalar loop.  At least 4 bytes are always left for that loop. */
+#define UTF32_BLOCK 16
+
+static Py_ALWAYS_INLINE Py_ssize_t
+utf32_decode_blocks(const unsigned char **qp, const unsigned char *e,
+                    int swap, int kind, void *data, Py_ssize_t pos,
+                    Py_UCS4 maxch)
+{
+    const unsigned char *q = *qp;
+    while (e - q >= 4 * UTF32_BLOCK + 4) {
+        uint32_t w[UTF32_BLOCK];
+        uint32_t mx = 0, bad = 0;
+        memcpy(w, q, sizeof(w));
+        if (swap) {
+            for (int j = 0; j < UTF32_BLOCK; j++) {
+                w[j] = _Py_bswap32(w[j]);
+            }
+        }
+        for (int j = 0; j < UTF32_BLOCK; j++) {
+            mx = w[j] > mx ? w[j] : mx;
+            if (kind != PyUnicode_1BYTE_KIND) {
+                bad |= (w[j] & 0xfffff800u) == 0xd800u;
+            }
+        }
+        if (mx > maxch || bad) {
+            break;
+        }
+        for (int j = 0; j < UTF32_BLOCK; j++) {
+            PyUnicode_WRITE(kind, data, pos + j, w[j]);
+        }
+        q += 4 * UTF32_BLOCK;
+        pos += UTF32_BLOCK;
+    }
+    *qp = q;
+    return pos;
+}
+
 PyObject *
 PyUnicode_DecodeUTF32Stateful(const char *s,
                               Py_ssize_t size,
@@ -5944,6 +5985,20 @@ PyUnicode_DecodeUTF32Stateful(const char *s,
             void *data = writer.data;
             const unsigned char *last = e - 4;
             Py_ssize_t pos = writer.pos;
+            int swap = le != PY_LITTLE_ENDIAN;
+            switch (kind) {
+            case PyUnicode_1BYTE_KIND:
+                pos = utf32_decode_blocks(&q, e, swap, PyUnicode_1BYTE_KIND,
+                                          data, pos, maxch);
+                break;
+            case PyUnicode_2BYTE_KIND:
+                pos = utf32_decode_blocks(&q, e, swap, PyUnicode_2BYTE_KIND,
+                                          data, pos, maxch);
+                break;
+            default:
+                pos = utf32_decode_blocks(&q, e, swap, PyUnicode_4BYTE_KIND,
+                                          data, pos, maxch);
+            }
             if (le) {
                 do {
                     ch = ((unsigned int)q[3] << 24) | (q[2] << 16) | (q[1] << 8) | q[0];

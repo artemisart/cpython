@@ -629,7 +629,12 @@ IllegalSurrogate:
 #undef SWAB
 
 
+/* The encoders below convert blocks of UTF_ENC_BLOCK characters with
+   branch-free loops of constant length, which compilers vectorize even when
+   profile data says that the input is usually short. */
 #if STRINGLIB_MAX_CHAR >= 0x80
+#define UTF_ENC_BLOCK 128
+
 Py_LOCAL_INLINE(Py_ssize_t)
 STRINGLIB(utf16_encode)(const STRINGLIB_CHAR *in,
                         Py_ssize_t len,
@@ -639,27 +644,25 @@ STRINGLIB(utf16_encode)(const STRINGLIB_CHAR *in,
     unsigned short *out = *outptr;
     const STRINGLIB_CHAR *end = in + len;
 #if STRINGLIB_SIZEOF_CHAR == 1
+    /* Clang only vectorizes a plain widening copy if it is long enough */
+# define UCS1_BLOCK (2 * UTF_ENC_BLOCK)
     if (native_ordering) {
-        const STRINGLIB_CHAR *unrolled_end = in + _Py_SIZE_ROUND_DOWN(len, 4);
-        while (in < unrolled_end) {
-            out[0] = in[0];
-            out[1] = in[1];
-            out[2] = in[2];
-            out[3] = in[3];
-            in += 4; out += 4;
+        while (end - in >= UCS1_BLOCK) {
+            for (int j = 0; j < UCS1_BLOCK; j++) {
+                out[j] = in[j];
+            }
+            in += UCS1_BLOCK; out += UCS1_BLOCK;
         }
         while (in < end) {
             *out++ = *in++;
         }
     } else {
 # define SWAB2(CH)  ((CH) << 8) /* high byte is zero */
-        const STRINGLIB_CHAR *unrolled_end = in + _Py_SIZE_ROUND_DOWN(len, 4);
-        while (in < unrolled_end) {
-            out[0] = SWAB2(in[0]);
-            out[1] = SWAB2(in[1]);
-            out[2] = SWAB2(in[2]);
-            out[3] = SWAB2(in[3]);
-            in += 4; out += 4;
+        while (end - in >= UCS1_BLOCK) {
+            for (int j = 0; j < UCS1_BLOCK; j++) {
+                out[j] = SWAB2(in[j]);
+            }
+            in += UCS1_BLOCK; out += UCS1_BLOCK;
         }
         while (in < end) {
             Py_UCS4 ch = *in++;
@@ -667,83 +670,85 @@ STRINGLIB(utf16_encode)(const STRINGLIB_CHAR *in,
         }
 #undef SWAB2
     }
+# undef UCS1_BLOCK
     *outptr = out;
     return len;
 #else
-    if (native_ordering) {
-#if STRINGLIB_MAX_CHAR < 0x10000
-        const STRINGLIB_CHAR *unrolled_end = in + _Py_SIZE_ROUND_DOWN(len, 4);
-        while (in < unrolled_end) {
-            /* check if any character is a surrogate character */
-            if (((in[0] ^ 0xd800) &
-                 (in[1] ^ 0xd800) &
-                 (in[2] ^ 0xd800) &
-                 (in[3] ^ 0xd800) & 0xf800) == 0)
-                break;
-            out[0] = in[0];
-            out[1] = in[1];
-            out[2] = in[2];
-            out[3] = in[3];
-            in += 4; out += 4;
-        }
-#endif
-        while (in < end) {
-            Py_UCS4 ch;
-            ch = *in++;
-            if (ch < 0xd800)
-                *out++ = ch;
-            else if (ch < 0xe000)
-                /* reject surrogate characters (U+D800-U+DFFF) */
-                goto fail;
-#if STRINGLIB_MAX_CHAR >= 0x10000
-            else if (ch >= 0x10000) {
-                out[0] = Py_UNICODE_HIGH_SURROGATE(ch);
-                out[1] = Py_UNICODE_LOW_SURROGATE(ch);
-                out += 2;
-            }
-#endif
-            else
-                *out++ = ch;
-        }
-    } else {
 #define SWAB2(CH)  (((CH) << 8) | ((CH) >> 8))
-#if STRINGLIB_MAX_CHAR < 0x10000
-        const STRINGLIB_CHAR *unrolled_end = in + _Py_SIZE_ROUND_DOWN(len, 4);
-        while (in < unrolled_end) {
-            /* check if any character is a surrogate character */
-            if (((in[0] ^ 0xd800) &
-                 (in[1] ^ 0xd800) &
-                 (in[2] ^ 0xd800) &
-                 (in[3] ^ 0xd800) & 0xf800) == 0)
-                break;
-            out[0] = SWAB2(in[0]);
-            out[1] = SWAB2(in[1]);
-            out[2] = SWAB2(in[2]);
-            out[3] = SWAB2(in[3]);
-            in += 4; out += 4;
-        }
+#if STRINGLIB_SIZEOF_CHAR == 4
+/* Characters >= 0x10000 need two units, so they also end a fast block */
+# define NEEDS_SLOW_PATH(CH) ((CH) >= 0x10000 || ((CH) & 0xf800) == 0xd800)
+#else
+# define NEEDS_SLOW_PATH(CH) (((CH) & 0xf800) == 0xd800)
 #endif
-        while (in < end) {
-            Py_UCS4 ch = *in++;
-            if (ch < 0xd800)
-                *out++ = SWAB2((Py_UCS2)ch);
-            else if (ch < 0xe000)
-                /* reject surrogate characters (U+D800-U+DFFF) */
-                goto fail;
-#if STRINGLIB_MAX_CHAR >= 0x10000
-            else if (ch >= 0x10000) {
-                Py_UCS2 ch1 = Py_UNICODE_HIGH_SURROGATE(ch);
-                Py_UCS2 ch2 = Py_UNICODE_LOW_SURROGATE(ch);
-                out[0] = SWAB2(ch1);
-                out[1] = SWAB2(ch2);
-                out += 2;
+    while (in < end) {
+        const STRINGLIB_CHAR *stop = end;
+        if (end - in >= UTF_ENC_BLOCK) {
+            /* Convert a whole block without checks (the output buffer has
+               room for it) and keep it if no character needs special care.
+               Otherwise the code below converts the block again. */
+            unsigned bad = 0;
+            if (native_ordering) {
+                for (int j = 0; j < UTF_ENC_BLOCK; j++) {
+                    out[j] = in[j];
+                    bad |= NEEDS_SLOW_PATH(in[j]);
+                }
             }
-#endif
-            else
-                *out++ = SWAB2((Py_UCS2)ch);
+            else {
+                for (int j = 0; j < UTF_ENC_BLOCK; j++) {
+                    out[j] = SWAB2((Py_UCS2)in[j]);
+                    bad |= NEEDS_SLOW_PATH(in[j]);
+                }
+            }
+            if (!bad) {
+                in += UTF_ENC_BLOCK; out += UTF_ENC_BLOCK;
+                continue;
+            }
+            stop = in + UTF_ENC_BLOCK;
         }
-#undef SWAB2
+        if (native_ordering) {
+            while (in < stop) {
+                Py_UCS4 ch;
+                ch = *in++;
+                if (ch < 0xd800)
+                    *out++ = ch;
+                else if (ch < 0xe000)
+                    /* reject surrogate characters (U+D800-U+DFFF) */
+                    goto fail;
+#if STRINGLIB_MAX_CHAR >= 0x10000
+                else if (ch >= 0x10000) {
+                    out[0] = Py_UNICODE_HIGH_SURROGATE(ch);
+                    out[1] = Py_UNICODE_LOW_SURROGATE(ch);
+                    out += 2;
+                }
+#endif
+                else
+                    *out++ = ch;
+            }
+        } else {
+            while (in < stop) {
+                Py_UCS4 ch = *in++;
+                if (ch < 0xd800)
+                    *out++ = SWAB2((Py_UCS2)ch);
+                else if (ch < 0xe000)
+                    /* reject surrogate characters (U+D800-U+DFFF) */
+                    goto fail;
+#if STRINGLIB_MAX_CHAR >= 0x10000
+                else if (ch >= 0x10000) {
+                    Py_UCS2 ch1 = Py_UNICODE_HIGH_SURROGATE(ch);
+                    Py_UCS2 ch2 = Py_UNICODE_LOW_SURROGATE(ch);
+                    out[0] = SWAB2(ch1);
+                    out[1] = SWAB2(ch2);
+                    out += 2;
+                }
+#endif
+                else
+                    *out++ = SWAB2((Py_UCS2)ch);
+            }
+        }
     }
+#undef NEEDS_SLOW_PATH
+#undef SWAB2
     *outptr = out;
     return len;
   fail:
@@ -775,62 +780,62 @@ STRINGLIB(utf32_encode)(const STRINGLIB_CHAR *in,
 {
     uint32_t *out = *outptr;
     const STRINGLIB_CHAR *end = in + len;
-    if (native_ordering) {
-        const STRINGLIB_CHAR *unrolled_end = in + _Py_SIZE_ROUND_DOWN(len, 4);
-        while (in < unrolled_end) {
 #if STRINGLIB_SIZEOF_CHAR > 1
-            /* check if any character is a surrogate character */
-            if (((in[0] ^ 0xd800) &
-                 (in[1] ^ 0xd800) &
-                 (in[2] ^ 0xd800) &
-                 (in[3] ^ 0xd800) & 0xf800) == 0)
-                break;
+# define IS_SURROGATE_BAD(CH) (((CH) & 0xf800) == 0xd800)
+#else
+# define IS_SURROGATE_BAD(CH) 0
 #endif
-            out[0] = in[0];
-            out[1] = in[1];
-            out[2] = in[2];
-            out[3] = in[3];
-            in += 4; out += 4;
-        }
-        while (in < end) {
-            Py_UCS4 ch;
-            ch = *in++;
-#if STRINGLIB_SIZEOF_CHAR > 1
-            if (Py_UNICODE_IS_SURROGATE(ch)) {
-                /* reject surrogate characters (U+D800-U+DFFF) */
-                goto fail;
+    while (in < end) {
+        const STRINGLIB_CHAR *stop = end;
+        if (end - in >= UTF_ENC_BLOCK) {
+            /* Convert a whole block without checks (the output buffer has
+               room for it) and keep it if it has no surrogate.  Otherwise
+               the code below converts the block again. */
+            unsigned bad = 0;
+            if (native_ordering) {
+                for (int j = 0; j < UTF_ENC_BLOCK; j++) {
+                    out[j] = in[j];
+                    bad |= IS_SURROGATE_BAD(in[j]);
+                }
             }
-#endif
-            *out++ = ch;
-        }
-    } else {
-        const STRINGLIB_CHAR *unrolled_end = in + _Py_SIZE_ROUND_DOWN(len, 4);
-        while (in < unrolled_end) {
-#if STRINGLIB_SIZEOF_CHAR > 1
-            /* check if any character is a surrogate character */
-            if (((in[0] ^ 0xd800) &
-                 (in[1] ^ 0xd800) &
-                 (in[2] ^ 0xd800) &
-                 (in[3] ^ 0xd800) & 0xf800) == 0)
-                break;
-#endif
-            out[0] = STRINGLIB(SWAB4)(in[0]);
-            out[1] = STRINGLIB(SWAB4)(in[1]);
-            out[2] = STRINGLIB(SWAB4)(in[2]);
-            out[3] = STRINGLIB(SWAB4)(in[3]);
-            in += 4; out += 4;
-        }
-        while (in < end) {
-            Py_UCS4 ch = *in++;
-#if STRINGLIB_SIZEOF_CHAR > 1
-            if (Py_UNICODE_IS_SURROGATE(ch)) {
-                /* reject surrogate characters (U+D800-U+DFFF) */
-                goto fail;
+            else {
+                for (int j = 0; j < UTF_ENC_BLOCK; j++) {
+                    out[j] = STRINGLIB(SWAB4)(in[j]);
+                    bad |= IS_SURROGATE_BAD(in[j]);
+                }
             }
+            if (!bad) {
+                in += UTF_ENC_BLOCK; out += UTF_ENC_BLOCK;
+                continue;
+            }
+            stop = in + UTF_ENC_BLOCK;
+        }
+        if (native_ordering) {
+            while (in < stop) {
+                Py_UCS4 ch;
+                ch = *in++;
+#if STRINGLIB_SIZEOF_CHAR > 1
+                if (Py_UNICODE_IS_SURROGATE(ch)) {
+                    /* reject surrogate characters (U+D800-U+DFFF) */
+                    goto fail;
+                }
 #endif
-            *out++ = STRINGLIB(SWAB4)(ch);
+                *out++ = ch;
+            }
+        } else {
+            while (in < stop) {
+                Py_UCS4 ch = *in++;
+#if STRINGLIB_SIZEOF_CHAR > 1
+                if (Py_UNICODE_IS_SURROGATE(ch)) {
+                    /* reject surrogate characters (U+D800-U+DFFF) */
+                    goto fail;
+                }
+#endif
+                *out++ = STRINGLIB(SWAB4)(ch);
+            }
         }
     }
+#undef IS_SURROGATE_BAD
     *outptr = out;
     return len;
 #if STRINGLIB_SIZEOF_CHAR > 1
@@ -840,4 +845,5 @@ STRINGLIB(utf32_encode)(const STRINGLIB_CHAR *in,
 #endif
 }
 
+#undef UTF_ENC_BLOCK
 #endif
