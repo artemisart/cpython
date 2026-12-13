@@ -1215,6 +1215,27 @@ class OtherTest(unittest.TestCase):
             complex_view[0] = 1e300j
         self.assertEqual(complex_view[0], 123+321j)
 
+    def test_strided_copy(self):
+        # Items of each size, strided and reversed, copied out and assigned.
+        for fmt in 'bhiq':
+            a = array.array(fmt, range(100))
+            for sl in (slice(None, None, 2), slice(None, None, 3),
+                       slice(None, None, -1), slice(90, 3, -7)):
+                view = memoryview(a)[sl]
+                expected = array.array(fmt, a.tolist()[sl])
+                self.assertEqual(view.tobytes(), expected.tobytes())
+                self.assertEqual(bytes(view), expected.tobytes())
+            b = array.array(fmt, range(100))
+            memoryview(b)[::2] = memoryview(a)[1::2]
+            self.assertEqual(b.tolist()[::2], a.tolist()[1::2])
+            self.assertEqual(b.tolist()[1::2], a.tolist()[1::2])
+            # overlapping assignment
+            b = array.array(fmt, range(100))
+            memoryview(b)[1:50:2] = memoryview(b)[0:49:2]
+            c = list(range(100))
+            c[1:50:2] = range(0, 49, 2)
+            self.assertEqual(b.tolist(), c)
+
 
 @threading_helper.requires_working_threading()
 @support.requires_resource("cpu")
