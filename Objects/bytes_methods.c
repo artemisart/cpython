@@ -2,6 +2,55 @@
 #include "pycore_abstract.h"   // _PyIndex_Check()
 #include "pycore_bytes_methods.h"
 
+/* A table lookup per byte cannot be vectorized.  Use range arithmetic
+   instead, and test blocks of BLOCK bytes with a constant trip count and no
+   early exit inside the block: the compiler then vectorizes the block
+   whatever a profile says about the length of the inputs. */
+#define BLOCK 64
+#define IS_UPPER(c) ((unsigned char)((c) - 'A') < 26)
+#define IS_LOWER(c) ((unsigned char)((c) - 'a') < 26)
+#define IS_ALPHA(c) ((unsigned char)(((c) | 0x20) - 'a') < 26)
+#define IS_DIGIT(c) ((unsigned char)((c) - '0') < 10)
+#define IS_SPACE(c) (((unsigned char)((c) - 9) < 5) | ((c) == ' '))
+#define IS_NOT_PRINTABLE(c) ((unsigned char)((c) - 0x20) >= 0x5f)
+#define IS_NOT_ALNUM(c) (!IS_ALPHA(c) & !IS_DIGIT(c))
+
+/* Define NAME(p, len), which returns 0 if BAD(c) holds for any of the len
+   bytes at p, and 1 otherwise.  The last block overlaps the previous one if
+   len is not a multiple of BLOCK. */
+#define DEFINE_ALL(NAME, BAD)                                               \
+static int                                                                  \
+NAME(const unsigned char *p, Py_ssize_t len)                                \
+{                                                                           \
+    if (len < BLOCK) {                                                      \
+        for (Py_ssize_t i = 0; i < len; i++) {                              \
+            if (BAD(p[i])) {                                                \
+                return 0;                                                   \
+            }                                                               \
+        }                                                                   \
+        return 1;                                                           \
+    }                                                                       \
+    for (Py_ssize_t i = 0; i < len; i += BLOCK) {                           \
+        const unsigned char *q = p + (len - i >= BLOCK ? i : len - BLOCK);  \
+        unsigned char bad = 0;                                              \
+        for (int j = 0; j < BLOCK; j++) {                                   \
+            bad |= BAD(q[j]);                                               \
+        }                                                                   \
+        if (bad) {                                                          \
+            return 0;                                                       \
+        }                                                                   \
+    }                                                                       \
+    return 1;                                                               \
+}
+
+DEFINE_ALL(all_space, !IS_SPACE)
+DEFINE_ALL(all_alpha, !IS_ALPHA)
+DEFINE_ALL(all_alnum, IS_NOT_ALNUM)
+DEFINE_ALL(all_digit, !IS_DIGIT)
+DEFINE_ALL(all_printable, IS_NOT_PRINTABLE)
+DEFINE_ALL(none_upper, IS_UPPER)
+DEFINE_ALL(none_lower, IS_LOWER)
+
 PyDoc_STRVAR_shared(_Py_isspace__doc__,
 "B.isspace() -> bool\n\
 \n\
@@ -13,7 +62,6 @@ _Py_bytes_isspace(const char *cptr, Py_ssize_t len)
 {
     const unsigned char *p
         = (const unsigned char *) cptr;
-    const unsigned char *e;
 
     /* Shortcut for single character strings */
     if (len == 1 && Py_ISSPACE(*p))
@@ -23,12 +71,7 @@ _Py_bytes_isspace(const char *cptr, Py_ssize_t len)
     if (len == 0)
         Py_RETURN_FALSE;
 
-    e = p + len;
-    for (; p < e; p++) {
-        if (!Py_ISSPACE(*p))
-            Py_RETURN_FALSE;
-    }
-    Py_RETURN_TRUE;
+    return PyBool_FromLong(all_space(p, len));
 }
 
 
@@ -43,7 +86,6 @@ _Py_bytes_isalpha(const char *cptr, Py_ssize_t len)
 {
     const unsigned char *p
         = (const unsigned char *) cptr;
-    const unsigned char *e;
 
     /* Shortcut for single character strings */
     if (len == 1 && Py_ISALPHA(*p))
@@ -53,12 +95,7 @@ _Py_bytes_isalpha(const char *cptr, Py_ssize_t len)
     if (len == 0)
         Py_RETURN_FALSE;
 
-    e = p + len;
-    for (; p < e; p++) {
-        if (!Py_ISALPHA(*p))
-            Py_RETURN_FALSE;
-    }
-    Py_RETURN_TRUE;
+    return PyBool_FromLong(all_alpha(p, len));
 }
 
 
@@ -73,7 +110,6 @@ _Py_bytes_isalnum(const char *cptr, Py_ssize_t len)
 {
     const unsigned char *p
         = (const unsigned char *) cptr;
-    const unsigned char *e;
 
     /* Shortcut for single character strings */
     if (len == 1 && Py_ISALNUM(*p))
@@ -83,12 +119,7 @@ _Py_bytes_isalnum(const char *cptr, Py_ssize_t len)
     if (len == 0)
         Py_RETURN_FALSE;
 
-    e = p + len;
-    for (; p < e; p++) {
-        if (!Py_ISALNUM(*p))
-            Py_RETURN_FALSE;
-    }
-    Py_RETURN_TRUE;
+    return PyBool_FromLong(all_alnum(p, len));
 }
 
 
@@ -103,7 +134,6 @@ _Py_bytes_isdigit(const char *cptr, Py_ssize_t len)
 {
     const unsigned char *p
         = (const unsigned char *) cptr;
-    const unsigned char *e;
 
     /* Shortcut for single character strings */
     if (len == 1 && Py_ISDIGIT(*p))
@@ -113,12 +143,16 @@ _Py_bytes_isdigit(const char *cptr, Py_ssize_t len)
     if (len == 0)
         Py_RETURN_FALSE;
 
-    e = p + len;
-    for (; p < e; p++) {
-        if (!Py_ISDIGIT(*p))
-            Py_RETURN_FALSE;
-    }
-    Py_RETURN_TRUE;
+    return PyBool_FromLong(all_digit(p, len));
+}
+
+
+/* Only used by str.isprintable() for ASCII strings; the empty string is
+   printable. */
+PyObject*
+_Py_bytes_isprintable(const char *cptr, Py_ssize_t len)
+{
+    return PyBool_FromLong(all_printable((const unsigned char *)cptr, len));
 }
 
 
@@ -133,8 +167,6 @@ _Py_bytes_islower(const char *cptr, Py_ssize_t len)
 {
     const unsigned char *p
         = (const unsigned char *) cptr;
-    const unsigned char *e;
-    int cased;
 
     /* Shortcut for single character strings */
     if (len == 1)
@@ -144,15 +176,14 @@ _Py_bytes_islower(const char *cptr, Py_ssize_t len)
     if (len == 0)
         Py_RETURN_FALSE;
 
-    e = p + len;
-    cased = 0;
-    for (; p < e; p++) {
-        if (Py_ISUPPER(*p))
-            Py_RETURN_FALSE;
-        else if (!cased && Py_ISLOWER(*p))
-            cased = 1;
+    /* Vector scan for uppercase, then look for a lowercase character. */
+    if (!none_upper(p, len))
+        Py_RETURN_FALSE;
+    for (const unsigned char *e = p + len; p < e; p++) {
+        if (IS_LOWER(*p))
+            Py_RETURN_TRUE;
     }
-    return PyBool_FromLong(cased);
+    Py_RETURN_FALSE;
 }
 
 
@@ -167,8 +198,6 @@ _Py_bytes_isupper(const char *cptr, Py_ssize_t len)
 {
     const unsigned char *p
         = (const unsigned char *) cptr;
-    const unsigned char *e;
-    int cased;
 
     /* Shortcut for single character strings */
     if (len == 1)
@@ -178,15 +207,14 @@ _Py_bytes_isupper(const char *cptr, Py_ssize_t len)
     if (len == 0)
         Py_RETURN_FALSE;
 
-    e = p + len;
-    cased = 0;
-    for (; p < e; p++) {
-        if (Py_ISLOWER(*p))
-            Py_RETURN_FALSE;
-        else if (!cased && Py_ISUPPER(*p))
-            cased = 1;
+    /* Vector scan for lowercase, then look for an uppercase character. */
+    if (!none_lower(p, len))
+        Py_RETURN_FALSE;
+    for (const unsigned char *e = p + len; p < e; p++) {
+        if (IS_UPPER(*p))
+            Py_RETURN_TRUE;
     }
-    return PyBool_FromLong(cased);
+    Py_RETURN_FALSE;
 }
 
 
@@ -328,19 +356,22 @@ to lowercase ASCII and vice versa.");
 void
 _Py_bytes_swapcase(char *result, const char *s, Py_ssize_t len)
 {
-    Py_ssize_t i;
+    Py_ssize_t i = 0;
 
-    for (i = 0; i < len; i++) {
-        int c = Py_CHARMASK(*s++);
-        if (Py_ISLOWER(c)) {
-            *result = Py_TOUPPER(c);
+    /* Flip bit 5 of every letter.  Fixed-size blocks through a local buffer
+       are vectorized whatever a profile says about the length of the input
+       and whether result and s overlap. */
+    for (; len - i >= BLOCK; i += BLOCK) {
+        unsigned char tmp[BLOCK];
+        for (int j = 0; j < BLOCK; j++) {
+            unsigned char c = (unsigned char)s[i + j];
+            tmp[j] = c ^ (IS_ALPHA(c) << 5);
         }
-        else if (Py_ISUPPER(c)) {
-            *result = Py_TOLOWER(c);
-        }
-        else
-            *result = c;
-        result++;
+        memcpy(result + i, tmp, BLOCK);
+    }
+    for (; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        result[i] = c ^ (IS_ALPHA(c) << 5);
     }
 }
 
