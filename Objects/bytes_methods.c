@@ -280,6 +280,7 @@ _Py_bytes_lower(char *result, const char *cptr, Py_ssize_t len)
 {
     Py_ssize_t i;
 
+    _Py_VECTORIZE_LOOP
     for (i = 0; i < len; i++) {
         /* Not a table lookup, so that compilers can vectorize the loop. */
         unsigned char c = (unsigned char) cptr[i];
@@ -298,6 +299,7 @@ _Py_bytes_upper(char *result, const char *cptr, Py_ssize_t len)
 {
     Py_ssize_t i;
 
+    _Py_VECTORIZE_LOOP
     for (i = 0; i < len; i++) {
         /* Not a table lookup, so that compilers can vectorize the loop. */
         unsigned char c = (unsigned char) cptr[i];
