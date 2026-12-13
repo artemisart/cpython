@@ -254,6 +254,22 @@ InvalidContinuation3:
 #undef ASCII_CHAR_MASK
 
 
+/* Copy 16 characters to dst as bytes and return true if all of them are
+   ASCII.  The block has a constant size and no early exit, so that it can
+   be vectorized.  The restrict qualifiers tell that dst does not alias src;
+   on failure, the caller overwrites dst. */
+Py_LOCAL_INLINE(int)
+STRINGLIB(encode_ascii_block)(const STRINGLIB_CHAR *restrict src,
+                              char *restrict dst)
+{
+    STRINGLIB_CHAR acc = 0;
+    for (int j = 0; j < 16; j++) {
+        dst[j] = (char)src[j];
+        acc |= src[j];
+    }
+    return acc < 0x80;
+}
+
 /* UTF-8 encoder specialized for a Unicode kind to avoid the slow
    PyUnicode_READ() macro. Delete some parts of the code depending on the kind:
    UCS-1 strings don't need to handle surrogates for example. */
@@ -294,8 +310,28 @@ STRINGLIB(utf8_encoder)(PyObject *unicode,
     /* next free byte in output buffer */
     char *p = PyBytesWriter_GetData(writer);
 
-    Py_ssize_t i;                /* index into data of next input character */
-    for (i = 0; i < size;) {
+    Py_ssize_t i = 0;            /* index into data of next input character */
+    Py_ssize_t retry = 0, gap = 16;
+    Py_ssize_t stop;             /* end of the characters encoded one by one */
+again:
+    /* Copy blocks of ASCII characters.  After a block with a non-ASCII
+       character, encode the next characters one by one and back off, so
+       that text that is not mostly ASCII does not pay for the blocks. */
+    stop = size;
+    if (size - i >= 16) {
+        if (i >= retry) {
+            if (STRINGLIB(encode_ascii_block)(data + i, p)) {
+                i += 16;
+                p += 16;
+                gap = 16;
+                goto again;
+            }
+            retry = i + gap;
+            gap = Py_MIN(gap * 2, 1024);
+        }
+        stop = Py_MIN(retry, size);
+    }
+    while (i < stop) {
         Py_UCS4 ch = data[i++];
 
         if (ch < 0x80) {
@@ -462,6 +498,9 @@ STRINGLIB(utf8_encoder)(PyObject *unicode,
         }
 #endif /* STRINGLIB_SIZEOF_CHAR > 2 */
 #endif /* STRINGLIB_SIZEOF_CHAR > 1 */
+    }
+    if (i < size) {
+        goto again;
     }
 
 #if STRINGLIB_SIZEOF_CHAR > 1

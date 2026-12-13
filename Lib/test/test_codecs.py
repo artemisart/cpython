@@ -889,6 +889,26 @@ class UTF8Test(ReadTest, unittest.TestCase):
         exc = cm.exception
         self.assertEqual(exc.object[exc.start:exc.end], '\uD800\uDFFF')
 
+    def test_encode_ascii_runs(self):
+        # Runs of ASCII characters are encoded in blocks of 16, compare
+        # with the encoding of single characters.
+        for ch in '\xe9', '\u20ac', '\U0001f600', '\udc80':
+            for lead in 0, 5, 40:
+                for n in 1, 15, 16, 17, 33:
+                    for tail in 0, 3, 40:
+                        text = 'a' * lead + ch + 'b' * n + ch + 'c' * tail
+                        expected = b''.join(c.encode('utf-8', 'surrogatepass')
+                                            for c in text)
+                        with self.subTest(ch=ch, lead=lead, n=n, tail=tail):
+                            self.assertEqual(
+                                text.encode('utf-8', 'surrogatepass'),
+                                expected)
+                            if ch == '\udc80':
+                                with self.assertRaises(
+                                        UnicodeEncodeError) as cm:
+                                    text.encode('utf-8')
+                                self.assertEqual(cm.exception.start, lead)
+
     def test_surrogatepass_handler(self):
         self.assertEqual("abc\ud800def".encode(self.encoding, "surrogatepass"),
                          self.BOM + b"abc\xed\xa0\x80def")
