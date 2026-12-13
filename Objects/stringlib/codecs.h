@@ -255,18 +255,19 @@ InvalidContinuation3:
 
 
 /* Copy 16 characters to dst as bytes and return true if all of them are
-   ASCII.  The block has a constant size and no early exit, so that it can
-   be vectorized.  The restrict qualifiers tell that dst does not alias src;
-   on failure, the caller overwrites dst. */
+   ASCII.  The block has a constant size and no early exit, and is converted
+   in a local buffer, so that it can be vectorized.  On failure, the caller
+   overwrites dst. */
 Py_LOCAL_INLINE(int)
-STRINGLIB(encode_ascii_block)(const STRINGLIB_CHAR *restrict src,
-                              char *restrict dst)
+STRINGLIB(encode_ascii_block)(const STRINGLIB_CHAR *src, char *dst)
 {
+    char block[16];
     STRINGLIB_CHAR acc = 0;
     for (int j = 0; j < 16; j++) {
-        dst[j] = (char)src[j];
+        block[j] = (char)src[j];
         acc |= src[j];
     }
+    memcpy(dst, block, 16);
     return acc < 0x80;
 }
 
