@@ -12,6 +12,7 @@
 #define IS_ALPHA(c) ((unsigned char)(((c) | 0x20) - 'a') < 26)
 #define IS_DIGIT(c) ((unsigned char)((c) - '0') < 10)
 #define IS_SPACE(c) (((unsigned char)((c) - 9) < 5) | ((c) == ' '))
+#define IS_NOT_PRINTABLE(c) ((unsigned char)((c) - 0x20) >= 0x5f)
 #define IS_NOT_ALNUM(c) (!IS_ALPHA(c) & !IS_DIGIT(c))
 
 /* Define NAME(p, len), which returns 0 if BAD(c) holds for any of the len
@@ -46,6 +47,7 @@ DEFINE_ALL(all_space, !IS_SPACE)
 DEFINE_ALL(all_alpha, !IS_ALPHA)
 DEFINE_ALL(all_alnum, IS_NOT_ALNUM)
 DEFINE_ALL(all_digit, !IS_DIGIT)
+DEFINE_ALL(all_printable, IS_NOT_PRINTABLE)
 DEFINE_ALL(none_upper, IS_UPPER)
 DEFINE_ALL(none_lower, IS_LOWER)
 
@@ -142,6 +144,15 @@ _Py_bytes_isdigit(const char *cptr, Py_ssize_t len)
         Py_RETURN_FALSE;
 
     return PyBool_FromLong(all_digit(p, len));
+}
+
+
+/* Only used by str.isprintable() for ASCII strings; the empty string is
+   printable. */
+PyObject*
+_Py_bytes_isprintable(const char *cptr, Py_ssize_t len)
+{
+    return PyBool_FromLong(all_printable((const unsigned char *)cptr, len));
 }
 
 

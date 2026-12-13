@@ -891,6 +891,36 @@ class StrTest(string_tests.StringLikeTest,
         self.assertFalse("©".isidentifier())
         self.assertFalse("0".isidentifier())
 
+    def test_ascii_predicates_blocks(self):
+        # Long ASCII strings are checked in blocks: put each interesting
+        # character at several positions, with lengths around the block size.
+        import string
+        lower, upper = string.ascii_lowercase, string.ascii_uppercase
+        sets = {
+            'isalpha': set(lower + upper),
+            'isalnum': set(lower + upper + string.digits),
+            'isdigit': set(string.digits),
+            'isdecimal': set(string.digits),
+            'isprintable': {chr(c) for c in range(32, 127)},
+        }
+        for filler in 'aA0 !':
+            for n in (1, 2, 31, 32, 33, 63, 64, 65, 100, 128, 129):
+                for i in sorted({0, 1, 32, 63, 64, n - 65, n - 2, n - 1}):
+                    if not 0 <= i < n:
+                        continue
+                    for c in map(chr, range(128)):
+                        text = filler * i + c + filler * (n - i - 1)
+                        chars = set(text)
+                        for name, good in sets.items():
+                            self.assertIs(getattr(text, name)(),
+                                          chars <= good, (name, text))
+                        has_lower = bool(chars & set(lower))
+                        has_upper = bool(chars & set(upper))
+                        self.assertIs(text.islower(),
+                                      has_lower and not has_upper, text)
+                        self.assertIs(text.isupper(),
+                                      has_upper and not has_lower, text)
+
     def test_isprintable(self):
         self.assertTrue("".isprintable())
         self.assertTrue(" ".isprintable())
