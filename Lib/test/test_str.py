@@ -237,6 +237,19 @@ class StrTest(string_tests.StringLikeTest,
                         pickled = "".join(pickle.loads(pickle.dumps(it, proto)))
                         self.assertEqual(case, pickled)
 
+    def test_reverse_slice(self):
+        # Lengths around the block size of the reversing loop, with a
+        # character of each kind at each position.
+        for c in ('b', '\xe9', '\u20ac', '\U0001f600'):
+            for n in (1, 2, 15, 16, 17, 31, 32, 33, 34, 48, 65):
+                for i in range(n):
+                    L = ['a'] * n
+                    L[i] = c
+                    s = ''.join(L)
+                    for sl in (slice(None, None, -1), slice(n - 2, 1, -1),
+                               slice(i, None, -1), slice(None, i, -1)):
+                        self.assertEqual(s[sl], ''.join(L[sl]))
+
     def test_count(self):
         string_tests.StringLikeTest.test_count(self)
         # check mixed argument types

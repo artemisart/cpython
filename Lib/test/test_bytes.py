@@ -314,6 +314,18 @@ class BaseBytesTest:
                 for step in indices[1:]:
                     self.assertEqual(b[start:stop:step], self.type2test(L[start:stop:step]))
 
+    def test_reverse_slice(self):
+        # Lengths around the block size of the reversing loop, with a
+        # different byte at each position.
+        for n in (1, 2, 15, 16, 17, 31, 32, 33, 34, 48, 65):
+            for i in range(n):
+                L = [97] * n
+                L[i] = 255
+                b = self.type2test(L)
+                for s in (slice(None, None, -1), slice(n - 2, 1, -1),
+                          slice(i, None, -1), slice(None, i, -1)):
+                    self.assertEqual(b[s], self.type2test(L[s]))
+
     def test_encoding(self):
         sample = "Hello world\n\u1234\u5678\u9abc"
         for enc in ("utf-8", "utf-16"):

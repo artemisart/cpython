@@ -388,6 +388,35 @@ equiv_structure(const Py_buffer *dest, const Py_buffer *src)
     return 1;
 }
 
+/* Copy n items of itemsize bytes between strided locations. Common item
+   sizes use a fixed-size copy: a memcpy() with a runtime size is a call. */
+static void
+strided_copy(Py_ssize_t n, Py_ssize_t itemsize,
+             char *d, Py_ssize_t dstride, const Py_ssize_t *dsuboffsets,
+             char *s, Py_ssize_t sstride, const Py_ssize_t *ssuboffsets)
+{
+#define STRIDED_COPY(T) \
+    for (Py_ssize_t i = 0; i < n; i++, d += dstride, s += sstride) { \
+        T tmp; \
+        memcpy(&tmp, s, sizeof(T)); \
+        memcpy(d, &tmp, sizeof(T)); \
+    }
+
+    if (dsuboffsets == NULL && ssuboffsets == NULL) {
+        switch (itemsize) {
+        case 1: STRIDED_COPY(uint8_t); return;
+        case 2: STRIDED_COPY(uint16_t); return;
+        case 4: STRIDED_COPY(uint32_t); return;
+        case 8: STRIDED_COPY(uint64_t); return;
+        }
+    }
+#undef STRIDED_COPY
+    for (Py_ssize_t i = 0; i < n; i++, d += dstride, s += sstride) {
+        memcpy(ADJUST_PTR(d, dsuboffsets, 0), ADJUST_PTR(s, ssuboffsets, 0),
+               itemsize);
+    }
+}
+
 /* Base case for recursive multi-dimensional copying. Contiguous arrays are
    copied with very little overhead. Assumptions: ndim == 1, mem == NULL or
    sizeof(mem) == shape[0] * itemsize. */
@@ -405,16 +434,11 @@ copy_base(const Py_ssize_t *shape, Py_ssize_t itemsize,
             memmove(dptr, sptr, size);
     }
     else {
-        char *p;
-        Py_ssize_t i;
-        for (i=0, p=mem; i < shape[0]; p+=itemsize, sptr+=sstrides[0], i++) {
-            char *xsptr = ADJUST_PTR(sptr, ssuboffsets, 0);
-            memcpy(p, xsptr, itemsize);
-        }
-        for (i=0, p=mem; i < shape[0]; p+=itemsize, dptr+=dstrides[0], i++) {
-            char *xdptr = ADJUST_PTR(dptr, dsuboffsets, 0);
-            memcpy(xdptr, p, itemsize);
-        }
+        /* Gather the items into mem, then scatter them to dest. */
+        strided_copy(shape[0], itemsize, mem, itemsize, NULL,
+                     sptr, sstrides[0], ssuboffsets);
+        strided_copy(shape[0], itemsize, dptr, dstrides[0], dsuboffsets,
+                     mem, itemsize, NULL);
     }
 
 }
@@ -3683,7 +3707,8 @@ memory_richcompare_pinned(PyObject *v, PyObject *w, int op)
     }
 
     /* Use fast unpacking for identical primitive C type formats. */
-    if (get_native_fmtchar(&vfmt, vv->format) < 0)
+    Py_ssize_t vsize = get_native_fmtchar(&vfmt, vv->format);
+    if (vsize < 0)
         vfmt = "_";
     if (get_native_fmtchar(&wfmt, ww->format) < 0)
         wfmt = "_";
@@ -3705,7 +3730,16 @@ memory_richcompare_pinned(PyObject *v, PyObject *w, int op)
         }
     }
 
-    if (vv->ndim == 0) {
+    if (unpack_v == NULL && strchr("bBchHiIlLqQnN", vfmt[0]) != NULL
+        && vv->ndim > 0 && vv->itemsize == vsize && ww->itemsize == vsize
+        && vv->len == ww->len
+        && PyBuffer_IsContiguous(vv, 'C') && PyBuffer_IsContiguous(ww, 'C'))
+    {
+        /* Integer items compare equal if their bytes do. This excludes
+           floats (NaN, -0.0) and '?' (any non-zero value is True). */
+        equal = memcmp(vv->buf, ww->buf, vv->len) == 0;
+    }
+    else if (vv->ndim == 0) {
         equal = unpack_cmp(vv->buf, ww->buf,
                            vfmt, unpack_v, unpack_w);
     }

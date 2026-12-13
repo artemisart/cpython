@@ -40,6 +40,7 @@ OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 #include "Python.h"
 #include "pycore_abstract.h"      // _PyIndex_Check()
+#include "pycore_bitutils.h"      // _Py_reverse_copy()
 #include "pycore_bytes_methods.h" // _Py_bytes_lower()
 #include "pycore_bytesobject.h"   // _PyBytes_RepeatBuffer()
 #include "pycore_ceval.h"         // _PyEval_GetBuiltin()
@@ -14296,7 +14297,12 @@ unicode_subscript(PyObject* self, PyObject* item)
         /* General case */
         src_kind = PyUnicode_KIND(self);
         src_data = PyUnicode_DATA(self);
-        if (!PyUnicode_IS_ASCII(self)) {
+        if (step == -1) {
+            /* The characters are contiguous: use the fast scan. */
+            max_char = _PyUnicode_FindMaxChar(self, start - slicelength + 1,
+                                              start + 1);
+        }
+        else if (!PyUnicode_IS_ASCII(self)) {
             kind_limit = kind_maxchar_limit(src_kind);
             max_char = 0;
             for (cur = start, i = 0; i < slicelength; cur += step, i++) {
@@ -14316,6 +14322,14 @@ unicode_subscript(PyObject* self, PyObject* item)
         dest_kind = PyUnicode_KIND(result);
         dest_data = PyUnicode_DATA(result);
 
+        if (step == -1 && dest_kind == src_kind) {
+            _Py_reverse_copy(
+                dest_data,
+                (const char *)src_data + (start - slicelength + 1) * src_kind,
+                slicelength, src_kind);
+            assert(_PyUnicode_CheckConsistency(result, 1));
+            return result;
+        }
         for (cur = start, i = 0; i < slicelength; cur += step, i++) {
             Py_UCS4 ch = PyUnicode_READ(src_kind, src_data, cur);
             PyUnicode_WRITE(dest_kind, dest_data, i, ch);

@@ -9,6 +9,7 @@
 
 #include "Python.h"
 #include "pycore_abstract.h"      // _PyNumber_Index()
+#include "pycore_bitutils.h"      // _Py_reverse_inplace()
 #include "pycore_bytesobject.h"   // _PyBytes_RepeatBuffer
 #include "pycore_call.h"          // _PyObject_CallMethod()
 #include "pycore_ceval.h"         // _PyEval_GetBuiltin()
@@ -1677,26 +1678,7 @@ static PyObject *
 array_array_reverse_impl(arrayobject *self)
 /*[clinic end generated code: output=c04868b36f6f4089 input=cd904f01b27d966a]*/
 {
-    Py_ssize_t itemsize = self->ob_descr->itemsize;
-    char *p, *q;
-    /* little buffer to hold items while swapping */
-    char tmp[256];      /* 8 is probably enough -- but why skimp */
-    assert((size_t)itemsize <= sizeof(tmp));
-
-    if (Py_SIZE(self) > 1) {
-        for (p = self->ob_item,
-             q = self->ob_item + (Py_SIZE(self) - 1)*itemsize;
-             p < q;
-             p += itemsize, q -= itemsize) {
-            /* memory areas guaranteed disjoint, so memcpy
-             * is safe (& memmove may be slower).
-             */
-            memcpy(tmp, p, itemsize);
-            memcpy(p, q, itemsize);
-            memcpy(q, tmp, itemsize);
-        }
-    }
-
+    _Py_reverse_inplace(self->ob_item, Py_SIZE(self), self->ob_descr->itemsize);
     Py_RETURN_NONE;
 }
 
@@ -2672,6 +2654,13 @@ array_subscr(PyObject *op, PyObject *item)
 
             ar = (arrayobject*)result;
 
+            if (step == -1) {
+                _Py_reverse_copy(ar->ob_item,
+                                 self->ob_item + (start - slicelength + 1) * itemsize,
+                                 slicelength, itemsize);
+                _PyObject_GC_TRACK(result);
+                return result;
+            }
             for (cur = start, i = 0; i < slicelength;
                  cur += step, i++) {
                 memcpy(ar->ob_item + i*itemsize,

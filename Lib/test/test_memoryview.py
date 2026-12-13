@@ -1215,6 +1215,51 @@ class OtherTest(unittest.TestCase):
             complex_view[0] = 1e300j
         self.assertEqual(complex_view[0], 123+321j)
 
+    def test_strided_copy(self):
+        # Items of each size, strided and reversed, copied out and assigned.
+        for fmt in 'bhiq':
+            a = array.array(fmt, range(100))
+            for sl in (slice(None, None, 2), slice(None, None, 3),
+                       slice(None, None, -1), slice(90, 3, -7)):
+                view = memoryview(a)[sl]
+                expected = array.array(fmt, a.tolist()[sl])
+                self.assertEqual(view.tobytes(), expected.tobytes())
+                self.assertEqual(bytes(view), expected.tobytes())
+            b = array.array(fmt, range(100))
+            memoryview(b)[::2] = memoryview(a)[1::2]
+            self.assertEqual(b.tolist()[::2], a.tolist()[1::2])
+            self.assertEqual(b.tolist()[1::2], a.tolist()[1::2])
+            # overlapping assignment
+            b = array.array(fmt, range(100))
+            memoryview(b)[1:50:2] = memoryview(b)[0:49:2]
+            c = list(range(100))
+            c[1:50:2] = range(0, 49, 2)
+            self.assertEqual(b.tolist(), c)
+
+    def test_richcompare_contiguous_ints(self):
+        # One differing item at each position, with the bytes of the
+        # items of the same format equal or not.
+        for fmt in 'bBhHiIlLqQ':
+            for n in (1, 2, 15, 16, 17, 33):
+                a = array.array(fmt, range(n))
+                self.assertEqual(memoryview(a), memoryview(a[:]))
+                self.assertEqual(memoryview(a), memoryview(a * 1))
+                for i in range(n):
+                    b = a[:]
+                    b[i] += 1
+                    self.assertNotEqual(memoryview(a), memoryview(b))
+                    self.assertNotEqual(memoryview(a), b)
+                    # strided views are compared item by item
+                    self.assertNotEqual(memoryview(a)[::-1],
+                                        memoryview(b)[::-1])
+                self.assertNotEqual(memoryview(a), memoryview(a[1:]))
+        a = array.array('B', range(20))
+        self.assertEqual(memoryview(a)[2:18], memoryview(bytes(range(2, 18))))
+        self.assertNotEqual(memoryview(a)[2:18], bytes(range(3, 19)))
+        # bytes of items that are equal as values but not as bytes
+        self.assertEqual(memoryview(b'\x00\x01').cast('?'),
+                         memoryview(b'\x00\x02').cast('?'))
+
 
 @threading_helper.requires_working_threading()
 @support.requires_resource("cpu")
