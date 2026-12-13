@@ -529,6 +529,38 @@ class BaseBytesTest:
         with self.assertRaises(ValueError):
             self.type2test.fromhex(a)
 
+    def test_ctype_predicates_blocks(self):
+        # Long inputs are checked in blocks: use lengths around the block
+        # size and put each interesting byte at each position.
+        names = ('isspace', 'isalpha', 'isalnum', 'isdigit',
+                 'islower', 'isupper')
+        single = {name: [getattr(self.type2test([c]), name)()
+                         for c in range(256)]
+                  for name in names}
+        specials = b'\x00\t\x0b\x0c\r\x1c /09:@AZ[`az{\x7f\x80\xa0\xe1\xff'
+        lengths = [1, 2, 31, 32, 33, 63, 64, 65, 100, 127, 128, 129]
+        for filler in b'aA0 !':
+            for n in lengths:
+                for i in sorted({0, 1, 31, 32, 63, 64, 65, n - 65, n - 64, n - 2, n - 1}):
+                    if not 0 <= i < n:
+                        continue
+                    for special in specials:
+                        data = bytearray([filler]) * n
+                        data[i] = special
+                        data = self.type2test(data)
+                        chars = {filler, special} if n > 1 else {special}
+                        for name in names:
+                            if name == 'islower':
+                                expected = (any(single['islower'][c] for c in chars)
+                                            and not any(single['isupper'][c] for c in chars))
+                            elif name == 'isupper':
+                                expected = (any(single['isupper'][c] for c in chars)
+                                            and not any(single['islower'][c] for c in chars))
+                            else:
+                                expected = all(single[name][c] for c in chars)
+                            self.assertIs(getattr(data, name)(), expected,
+                                          (name, bytes(data)))
+
     def test_hex(self):
         self.assertRaises(TypeError, self.type2test.hex)
         self.assertRaises(TypeError, self.type2test.hex, 1)
