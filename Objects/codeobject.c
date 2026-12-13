@@ -520,7 +520,8 @@ _PyCode_EnsureQuickened(PyCodeObject *co, PyInterpreterState *interp)
 {
 #ifndef Py_GIL_DISABLED
     _Py_CODEUNIT *code = _PyCode_CODE(co);
-    if (Py_SIZE(co) > 1 && code[0].op.code == RESUME && code[1].cache == 0) {
+    if (Py_SIZE(co) >= _Py_MIN_DEFERRED_CODE_UNITS &&
+        code[0].op.code == RESUME && code[1].cache == 0) {
         _PyCode_Quicken(code, Py_SIZE(co), interp->opt_config.specialization_enabled,
                         co->co_flags);
     }
@@ -608,9 +609,9 @@ init_code(PyCodeObject *co, struct _PyCodeConstructor *con)
     int enable_counters = interp->config.tlbc_enabled && interp->opt_config.specialization_enabled;
     _PyCode_Quicken(_PyCode_CODE(co), Py_SIZE(co), enable_counters, co->co_flags);
 #else
-    /* Ordinary functions enter at RESUME. Leave its counter clear
+    /* Large ordinary functions enter at RESUME. Leave its counter clear
        until first execution, instrumentation or adaptive inspection. */
-    if (entry_point == 0 && Py_SIZE(co) > 1 &&
+    if (entry_point == 0 && Py_SIZE(co) >= _Py_MIN_DEFERRED_CODE_UNITS &&
         (co->co_flags & CO_OPTIMIZED) &&
         !(co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR))) {
         _PyCode_CODE(co)[1].cache = 0;

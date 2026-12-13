@@ -248,9 +248,14 @@ def external_getitem(self, i):
 
 
 class CodeTest(unittest.TestCase):
+
+    @cpython_only
     def test_first_call_with_monitoring(self):
-        def total(x, y):
-            return x + y
+        # Use a large body with several caches and no closure prologue.
+        ns = {}
+        exec("def total(x, y):\n" + "    x += y\n" * 32 + "    return x", ns)
+        total = ns["total"]
+        original = total.__code__.co_code
 
         mon = sys.monitoring
         tool = mon.PROFILER_ID
@@ -260,12 +265,12 @@ class CodeTest(unittest.TestCase):
             mon.register_callback(tool, mon.events.PY_START,
                                   lambda code, offset: starts.append(code))
             mon.set_local_events(tool, total.__code__, mon.events.PY_START)
-            self.assertEqual(total(20, 22), 42)
+            self.assertEqual(total(10, 1), 42)
             self.assertEqual(starts, [total.__code__])
         finally:
             mon.free_tool_id(tool)
-        self.assertEqual(total("a", "b"), "ab")
-
+        self.assertEqual(total("a", "b"), "a" + "b" * 32)
+        self.assertEqual(total.__code__.co_code, original)
 
     @cpython_only
     def test_newempty(self):

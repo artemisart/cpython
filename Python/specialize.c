@@ -2952,8 +2952,10 @@ void
 _Py_Specialize_Resume(_Py_CODEUNIT *instr, PyThreadState *tstate, _PyInterpreterFrame *frame)
 {
 #ifndef Py_GIL_DISABLED
-    if (instr[1].cache == 0) {
-        _PyCode_EnsureQuickened(_PyFrame_GetCode(frame), tstate->interp);
+    PyCodeObject *code = _PyFrame_GetCode(frame);
+    if (Py_SIZE(code) >= _Py_MIN_DEFERRED_CODE_UNITS &&
+        instr == _PyCode_CODE(code) && instr[1].cache == 0) {
+        _PyCode_EnsureQuickened(code, tstate->interp);
     }
 #endif
     if (tstate->tracing == 0 &&
