@@ -614,6 +614,13 @@ class BaseUnicodeFunctionsTest:
         b = 'C\u0338' * 20  + '\xC7'
         self.assertEqual(self.db.normalize('NFC', a), b)
 
+    def test_latin1_nfc(self):
+        for s in [chr(i) for i in range(256)] + [''.join(map(chr, range(256)))]:
+            with self.subTest(s=s):
+                nfd = self.db.normalize('NFD', s)
+                self.assertEqual(self.db.normalize('NFC', nfd), s)
+                self.assertEqual(self.db.normalize('NFC', s), s)
+
     def test_long_combining_mark_run(self):
         # gh-149079: avoid quadratic canonical ordering.
         payload = "a" + ("\u0300\u0327" * 32)
