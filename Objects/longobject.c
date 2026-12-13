@@ -997,6 +997,7 @@ _PyLong_NumBits(PyObject *vv)
     return result;
 }
 
+#if PYLONG_BITS_IN_DIGIT == 30
 /* Load or store 8 bytes as an integer with the given byte order. */
 static inline uint64_t
 load_u64(const unsigned char *p, int little_endian)
@@ -1035,6 +1036,7 @@ bytes_to_digits(digit *d, const unsigned char *p, size_t n, int little_endian)
     }
     return i;
 }
+#endif
 
 PyObject *
 _PyLong_FromByteArray(const unsigned char* bytes, size_t n,
@@ -1106,12 +1108,14 @@ _PyLong_FromByteArray(const unsigned char* bytes, size_t n,
         const unsigned char* p = pstartbyte;
 
         i = 0;
+#if PYLONG_BITS_IN_DIGIT == 30
         if (!is_signed && numsignificantbytes >= 15) {
             i = bytes_to_digits(v->long_value.ob_digit, pstartbyte,
                                 numsignificantbytes, little_endian);
             idigit = i / 15 * 4;
-            p += i * incr;
+            p += (Py_ssize_t)i * incr;
         }
+#endif
         for (; i < numsignificantbytes; ++i, p += incr) {
             twodigits thisbyte = *p;
             /* Compute correction for 2's comp, if needed. */
@@ -1209,6 +1213,7 @@ _PyLong_AsByteArray(PyLongObject* v,
     accumbits = 0;
     carry = do_twos_comp ? 1 : 0;
     i = 0;
+#if PYLONG_BITS_IN_DIGIT == 30
     if (ndigits > 4 && !do_twos_comp) {
         /* 4 digits are exactly 15 bytes, so no bits carry over to the next
            group.  Each group is stored as two 8-byte words, the second of
@@ -1231,6 +1236,7 @@ _PyLong_AsByteArray(PyLongObject* v,
             }
         }
     }
+#endif
     for (; i < ndigits; ++i) {
         digit thisdigit = v->long_value.ob_digit[i];
         if (do_twos_comp) {
