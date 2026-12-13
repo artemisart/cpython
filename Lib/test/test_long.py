@@ -232,6 +232,24 @@ class LongTest(unittest.TestCase):
         self.check_truediv(four_limbs, three_limbs)
         self.check_truediv(10**40, 10**20)
 
+    def test_schoolbook_multiplication_blocks(self):
+        # Operand sizes around the blocks used by the schoolbook multiplication.
+        # Digits of all ones make the largest column sums and carries.
+        # Multiplying by one digit at a time uses another code path.
+        sh = sys.int_info.bits_per_digit
+        for na in (9, 10, 11, 15, 16, 17, 30, 31, 32, 33, 45, 46, 70):
+            for nb in (na, 1, 15, 16, 17, 31, 32, 33, 47):
+                for fill in ((1 << sh) - 1, 1 << (sh - 1), 1):
+                    a = sum(fill << (sh * i) for i in range(na))
+                    b = sum(((1 << sh) - 1) << (sh * i) for i in range(nb))
+                    expected = sum((((a >> (sh * i)) & ((1 << sh) - 1)) * b) << (sh * i)
+                                   for i in range(na))
+                    with self.subTest(na=na, nb=nb, fill=fill):
+                        self.assertEqual(a * b, expected)
+                        self.assertEqual(-a * b, -expected)
+        a = (1 << (sh * 20)) - 1
+        self.assertEqual(a * a, (1 << (sh * 40)) - (2 << (sh * 20)) + 1)
+
     def test_karatsuba(self):
         digits = list(range(1, 5)) + list(range(KARATSUBA_CUTOFF,
                                                 KARATSUBA_CUTOFF + 10))

@@ -4068,6 +4068,77 @@ long_sub_method(PyObject *a, PyObject *b)
 }
 
 
+/* For operands of at least this many digits, x_mul() adds up the digit
+ * products in 64-bit columns without a serial carry chain.  Below it the
+ * plain loops are faster.
+ */
+#define XMUL_TILE_CUTOFF 10
+/* Digits of b handled together, a fixed count so that the inner loop does not
+ * depend on the length of b, and rows of a added up before carries have to be
+ * resolved.  A column holds at most XMUL_TILE_ROWS products plus a carry:
+ * 15 * (2**30 - 1)**2 + 2**35 < 2**64.
+ */
+#define XMUL_TILE_COLS 16
+#define XMUL_TILE_ROWS 15
+
+/* z[0:size_a+size_b] = a[0:size_a] * b[0:size_b] (z is not initialized).
+ * The product is cut into tiles of XMUL_TILE_ROWS digits of a times
+ * XMUL_TILE_COLS digits of b.  A tile is added up in 64-bit columns, which
+ * the compiler can do without a dependency between the columns, and then
+ * added into z with a single pass of carries.
+ * Returns -1 if interrupted by a signal handler that raised.
+ */
+Py_NO_INLINE static int
+x_mul_tiles(digit *z, const digit *a, Py_ssize_t size_a,
+            const digit *b, Py_ssize_t size_b)
+{
+    memset(z, 0, (size_a + size_b) * sizeof(digit));
+    for (Py_ssize_t j = 0; j < size_b; j += XMUL_TILE_COLS) {
+        Py_ssize_t cols = Py_MIN(size_b - j, XMUL_TILE_COLS);
+        digit bb[XMUL_TILE_COLS];
+
+        SIGCHECK({
+                return -1;
+            });
+
+        /* A zero padded copy, so that the inner loop below has a constant
+         * trip count and cannot alias z. */
+        memcpy(bb, b + j, cols * sizeof(digit));
+        memset(bb + cols, 0, (XMUL_TILE_COLS - cols) * sizeof(digit));
+
+        for (Py_ssize_t i = 0; i < size_a; i += XMUL_TILE_ROWS) {
+            Py_ssize_t rows = Py_MIN(size_a - i, XMUL_TILE_ROWS);
+            uint64_t acc[XMUL_TILE_ROWS + XMUL_TILE_COLS] = {0};
+
+            for (Py_ssize_t r = 0; r < rows; r++) {
+                uint64_t f = a[i + r];
+                for (int c = 0; c < XMUL_TILE_COLS; c++) {
+                    acc[r + c] += f * bb[c];
+                }
+            }
+
+            /* Add the tile into z.  Only the first rows + cols - 1 columns
+             * can be non-zero, the rest is the carry. */
+            digit *pz = z + i + j;
+            uint64_t carry = 0;
+            Py_ssize_t k;
+            for (k = 0; k < rows + cols - 1; k++) {
+                carry += acc[k] + pz[k];
+                pz[k] = (digit)(carry & PyLong_MASK);
+                carry >>= PyLong_SHIFT;
+            }
+            /* The partial sums never exceed the final product, which fits
+             * into z, so this stops inside z. */
+            for (; carry; k++) {
+                carry += pz[k];
+                pz[k] = (digit)(carry & PyLong_MASK);
+                carry >>= PyLong_SHIFT;
+            }
+        }
+    }
+    return 0;
+}
+
 /* Grade school multiplication, ignoring the signs.
  * Returns the absolute value of the product, or NULL if error.
  */
@@ -4082,6 +4153,15 @@ x_mul(PyLongObject *a, PyLongObject *b)
     z = long_alloc(size_a + size_b);
     if (z == NULL)
         return NULL;
+
+    if (size_a >= XMUL_TILE_CUTOFF) {
+        if (x_mul_tiles(z->long_value.ob_digit, a->long_value.ob_digit, size_a,
+                        b->long_value.ob_digit, size_b) < 0) {
+            Py_DECREF(z);
+            return NULL;
+        }
+        return long_normalize(z);
+    }
 
     if (a == b) {
         memset(z->long_value.ob_digit, 0, _PyLong_DigitCount(z) * sizeof(digit));
