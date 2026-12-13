@@ -1625,7 +1625,40 @@ r_ref(PyObject *o, int flag, RFILE *p)
 }
 
 static PyObject *
+r_read_ref(RFILE *p)
+{
+    long n = r_long(p);
+    if (n < 0 || n >= PyList_GET_SIZE(p->refs)) {
+        if (!PyErr_Occurred()) {
+            PyErr_SetString(PyExc_ValueError, "bad marshal data (invalid reference)");
+        }
+        return NULL;
+    }
+    PyObject *v = PyList_GET_ITEM(p->refs, n);
+    if (v == Py_None) {
+        PyErr_SetString(PyExc_ValueError, "bad marshal data (invalid reference)");
+        return NULL;
+    }
+    return Py_NewRef(v);
+}
+
+static PyObject *r_object_impl(RFILE *);
+
+static inline PyObject *
 r_object(RFILE *p)
+{
+    /* References are leaves. Avoid entering the recursive reader for
+       them, but let it diagnose excessive nesting as usual. */
+    if (p->ptr != NULL && p->ptr < p->end && *p->ptr == TYPE_REF &&
+        p->depth < MAX_MARSHAL_STACK_DEPTH) {
+        p->ptr++;
+        return r_read_ref(p);
+    }
+    return r_object_impl(p);
+}
+
+static PyObject *
+r_object_impl(RFILE *p)
 {
     /* NULL is a valid return value, it does not necessarily means that
        an exception is set. */
@@ -2157,20 +2190,7 @@ r_object(RFILE *p)
         break;
 
     case TYPE_REF:
-        n = r_long(p);
-        if (n < 0 || n >= PyList_GET_SIZE(p->refs)) {
-            if (!PyErr_Occurred()) {
-                PyErr_SetString(PyExc_ValueError,
-                    "bad marshal data (invalid reference)");
-            }
-            break;
-        }
-        v = PyList_GET_ITEM(p->refs, n);
-        if (v == Py_None) {
-            PyErr_SetString(PyExc_ValueError, "bad marshal data (invalid reference)");
-            break;
-        }
-        retval = Py_NewRef(v);
+        retval = r_read_ref(p);
         break;
 
     case TYPE_SLICE:
