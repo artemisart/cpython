@@ -306,7 +306,7 @@ extern "C" {
 /* _Py_VECTORIZE_LOOP: put before a loop which must be vectorized even if it is
  * mostly short in the PGO training run.  Otherwise Clang does not vectorize
  * loops which run for less than 16 iterations on average in the profile. */
-#if defined(__clang__) && defined(__OPTIMIZE__)
+#if defined(__clang__) && defined(__OPTIMIZE__) && !defined(Py_DEBUG)
 #  define _Py_VECTORIZE_LOOP _Pragma("clang loop vectorize(enable)")
 #else
 #  define _Py_VECTORIZE_LOOP
