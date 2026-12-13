@@ -1433,6 +1433,28 @@ class LongTest(unittest.TestCase):
         self.assertEqual((0).to_bytes(1, SubStr('big')), b'\x00')
         self.assertEqual((0).to_bytes(0, SubStr('little')), b'')
 
+    def test_to_bytes_blocks(self):
+        # to_bytes() stores 15 bytes per 4 digits: check lengths around
+        # the groups, with and without room to spare, against a byte loop.
+        def reference(x, n, order):
+            b = bytes((x >> (8 * i)) & 0xff for i in range(n))
+            return b if order == 'little' else b[::-1]
+
+        for ndigits in (1, 4, 5, 8, 9, 13, 17, 40):
+            for x in (random.getrandbits(SHIFT * ndigits) | 1 << (SHIFT * ndigits - 1),
+                      (1 << (SHIFT * ndigits)) - 1):
+                size = (x.bit_length() + 7) // 8
+                for n in range(max(size - 2, 0), size + 18):
+                    for order in ('little', 'big'):
+                        if n < size:
+                            with self.assertRaises(OverflowError):
+                                x.to_bytes(n, order)
+                        else:
+                            self.assertEqual(x.to_bytes(n, order),
+                                             reference(x, n, order))
+                            self.assertEqual(
+                                int.from_bytes(x.to_bytes(n, order), order), x)
+
     def test_from_bytes(self):
         def check(tests, byteorder, signed=False):
             def equivalent_python(byte_array, byteorder, signed=False):

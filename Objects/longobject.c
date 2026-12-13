@@ -997,6 +997,16 @@ _PyLong_NumBits(PyObject *vv)
     return result;
 }
 
+/* Store 8 bytes of an integer with the given byte order. */
+static inline void
+store_u64(unsigned char *p, uint64_t w, int little_endian)
+{
+    if (little_endian != PY_LITTLE_ENDIAN) {
+        w = _Py_bswap64(w);
+    }
+    memcpy(p, &w, sizeof(w));
+}
+
 PyObject *
 _PyLong_FromByteArray(const unsigned char* bytes, size_t n,
                       int little_endian, int is_signed)
@@ -1162,7 +1172,30 @@ _PyLong_AsByteArray(PyLongObject* v,
     accum = 0;
     accumbits = 0;
     carry = do_twos_comp ? 1 : 0;
-    for (i = 0; i < ndigits; ++i) {
+    i = 0;
+    if (ndigits > 4 && !do_twos_comp) {
+        /* 4 digits are exactly 15 bytes, so no bits carry over to the next
+           group.  Each group is stored as two 8-byte words, the second of
+           which spills one byte into the next group (it is overwritten
+           later; the 16 bytes of room are checked here). */
+        const digit *d = v->long_value.ob_digit;
+        for (; i + 4 < ndigits && j + 16 <= n; i += 4, j += 15) {
+            uint64_t lo = (uint64_t)d[i] | (uint64_t)d[i+1] << 30
+                          | (uint64_t)d[i+2] << 60;
+            uint64_t hi = (uint64_t)(d[i+2] >> 4) | (uint64_t)d[i+3] << 26;
+            if (little_endian) {
+                store_u64(p, lo, 1);
+                store_u64(p + 8, hi, 1);
+                p += 15;
+            }
+            else {
+                store_u64(p - 7, lo, 0);
+                store_u64(p - 15, hi, 0);
+                p -= 15;
+            }
+        }
+    }
+    for (; i < ndigits; ++i) {
         digit thisdigit = v->long_value.ob_digit[i];
         if (do_twos_comp) {
             thisdigit = (thisdigit ^ PyLong_MASK) + carry;
