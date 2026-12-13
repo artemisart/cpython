@@ -1820,6 +1820,7 @@ static int
 force_instrument_lock_held(PyCodeObject *code, PyInterpreterState *interp)
 {
     ASSERT_WORLD_STOPPED_OR_LOCKED(code);
+    _PyCode_EnsureQuickened(code, interp);
 
 #ifdef _Py_TIER2
     if (code->co_executors != NULL) {

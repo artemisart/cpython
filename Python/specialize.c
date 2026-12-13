@@ -2951,6 +2951,11 @@ _Py_Specialize_GetIter(_PyStackRef iterable, _Py_CODEUNIT *instr)
 void
 _Py_Specialize_Resume(_Py_CODEUNIT *instr, PyThreadState *tstate, _PyInterpreterFrame *frame)
 {
+#ifndef Py_GIL_DISABLED
+    if (instr[1].cache == 0) {
+        _PyCode_EnsureQuickened(_PyFrame_GetCode(frame), tstate->interp);
+    }
+#endif
     if (tstate->tracing == 0 &&
         FT_ATOMIC_LOAD_UINT8_RELAXED(instr->op.code) == RESUME) {
         if (tstate->interp->jit) {

@@ -49,6 +49,7 @@ _py_set_opcode(_Py_CODEUNIT *word, uint8_t opcode)
     (CODE->_co_instrumentation_version > 0)
 
 
+extern void _PyCode_EnsureQuickened(PyCodeObject *co, PyInterpreterState *interp);
 extern PyStatus _PyCode_Init(PyInterpreterState *interp);
 extern void _PyCode_Fini(PyInterpreterState *interp);
 
