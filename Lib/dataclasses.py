@@ -2,6 +2,7 @@ import sys
 import types
 import keyword
 import itertools
+import marshal
 import abc
 from reprlib import recursive_repr
 lazy import annotationlib
@@ -426,6 +427,29 @@ def _tuple_str(obj_name, fields):
     return f'({",".join([f"{obj_name}.{f.name}" for f in fields])},)'
 
 
+# Use one slot per hash bucket so concurrent calls cannot grow the cache.
+_factory_cache = [None] * 16
+_audit_hook_active = getattr(sys, '_audit_hook_active', None)
+
+
+def _factory_code(source):
+    index = hash(source) % len(_factory_cache)
+    entry = _factory_cache[index]
+    if _audit_hook_active():
+        # Let exec emit the compile and exec events with their usual arguments.
+        return source
+    if entry is not None and entry[0] == source:
+        # Load fresh code objects so classes can specialize independently.
+        return marshal.loads(entry[1])
+
+    code = compile(source, '<string>', 'exec')
+    if not _audit_hook_active():
+        data = marshal.dumps(code)
+        if len(data) <= 16_384:
+            _factory_cache[index] = (source, data)
+    return code
+
+
 class _FuncBuilder:
     def __init__(self, globals):
         self.names = []
@@ -496,6 +520,8 @@ class _FuncBuilder:
 
         txt = f"def __create_fn__({local_vars}):\n{fns_src}\n return {return_names}"
         ns = {}
+        if _audit_hook_active is not None and len(txt) <= 4096 and txt.isascii():
+            txt = _factory_code(txt)
         exec(txt, self.globals, ns)
         fns = ns['__create_fn__'](**self.locals)
 

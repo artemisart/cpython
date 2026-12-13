@@ -358,6 +358,11 @@ try:
 except ImportError:
     _tuplegetter = lambda index, doc: property(_itemgetter(index), doc=doc)
 
+# Use one slot per hash bucket so concurrent calls cannot grow the cache.
+_new_templates = [None] * 32
+_audit_hook_active = getattr(_sys, '_audit_hook_active', None)
+
+
 def namedtuple(typename, field_names, *, rename=False, defaults=None, module=None):
     """Returns a new subclass of tuple with named fields.
 
@@ -443,8 +448,26 @@ def namedtuple(typename, field_names, *, rename=False, defaults=None, module=Non
         '__builtins__': {},
         '__name__': f'namedtuple_{typename}',
     }
-    code = f'lambda _cls, {arg_list}: _tuple_new(_cls, ({arg_list}))'
-    __new__ = eval(code, namespace)
+    # The body only uses positional locals. Match source column offsets, and
+    # keep compilation for identifiers that can require Unicode normalization.
+    entry = None
+    if (_audit_hook_active is not None and num_fields <= 32
+        and len(arg_list) <= 1024 and arg_list.isascii()):
+        widths = tuple(map(len, field_names))
+        index = hash(widths) % len(_new_templates)
+        entry = _new_templates[index]
+        reusable = not _audit_hook_active()
+    else:
+        reusable = False
+
+    if reusable and entry is not None and entry[0] == widths:
+        code = entry[1].replace(co_varnames=('_cls',) + field_names)
+        __new__ = _function_type(code, namespace)
+    else:
+        code = f'lambda _cls, {arg_list}: _tuple_new(_cls, ({arg_list}))'
+        __new__ = eval(code, namespace)
+        if reusable:
+            _new_templates[index] = (widths, __new__.__code__)
     __new__.__name__ = '__new__'
     __new__.__doc__ = f'Create new instance of {typename}({arg_list})'
     if defaults is not None:
@@ -531,6 +554,9 @@ def namedtuple(typename, field_names, *, rename=False, defaults=None, module=Non
         result.__module__ = module
 
     return result
+
+
+_function_type = type(namedtuple)
 
 
 ########################################################################

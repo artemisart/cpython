@@ -66,6 +66,9 @@ class AuditTest(unittest.TestCase):
 
         self.do_test("test_marshal")
 
+    def test_generated_methods(self):
+        self.do_test("test_generated_methods")
+
     def test_pickle(self):
         import_helper.import_module("pickle")
 

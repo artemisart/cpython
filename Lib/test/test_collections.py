@@ -354,6 +354,30 @@ TestNT = namedtuple('TestNT', 'x y z')    # type used for pickle tests
 
 class TestNamedTuple(unittest.TestCase):
 
+    def test_new_independent_constructors(self):
+        First = namedtuple('First', 'x y', defaults=[1])
+        Second = namedtuple('Second', 'name score', defaults=[2])
+        self.assertEqual(First(x=3), (3, 1))
+        self.assertEqual(Second(name='Ada'), ('Ada', 2))
+        self.assertIsNot(First.__new__.__code__, Second.__new__.__code__)
+        self.assertEqual(Second.__new__.__code__.co_varnames,
+                         ('_cls', 'name', 'score'))
+        with self.assertRaises(TypeError):
+            Second(x=3)
+        Third = namedtuple('Third', 'kind count')
+        self.assertEqual(Third(kind='B', count=4), ('B', 4))
+        self.assertIsNot(Second.__new__.__code__, Third.__new__.__code__)
+
+    def test_new_positions(self):
+        donor = namedtuple('Donor', 'height depth')
+        pair = namedtuple('Pair', 'length width')
+        reference = eval(
+            'lambda _cls, length, width: _tuple_new(_cls, (length, width))'
+        )
+        self.assertIsNot(donor.__new__.__code__, pair.__new__.__code__)
+        self.assertEqual(list(pair.__new__.__code__.co_positions()),
+                         list(reference.__code__.co_positions()))
+
     def test_factory(self):
         Point = namedtuple('Point', 'x y')
         self.assertEqual(Point.__name__, 'Point')

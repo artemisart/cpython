@@ -799,6 +799,46 @@ def test_import_statement():
         actual,
     )
 
+def test_generated_methods():
+    from collections import namedtuple
+    from dataclasses import dataclass
+
+    def make_dataclass():
+        @dataclass
+        class Item:
+            field: int
+        return Item
+
+    def make_namedtuple():
+        return namedtuple("Item", "field")
+
+    # Populate the caches before installing the hook.
+    for make_class in (make_dataclass, make_namedtuple):
+        make_class()
+        make_class()
+
+    for make_class in (make_dataclass, make_namedtuple):
+        with TestHook() as hook:
+            result = make_class()
+        code_events = [
+            (event, args) for event, args in hook.seen
+            if event in ("compile", "exec", "code.__new__", "function.__new__",
+                         "marshal.dumps", "marshal.loads")
+        ]
+        assertEqual([event for event, _ in code_events], ["compile", "exec"])
+        source, filename = code_events[0][1]
+        assertEqual(filename, "<string>")
+        if make_class is make_dataclass:
+            assertIn(b"def __create_fn__(", source)
+        else:
+            assertEqual(source, b"lambda _cls, field,: _tuple_new(_cls, (field,))")
+        assertEqual(code_events[1][1][0].co_filename, filename)
+        assertEqual(result(1).field, 1)
+
+        with TestHook(raise_on_events={"compile"}), assertRaises(RuntimeError):
+            make_class()
+
+
 if __name__ == "__main__":
     from test.support import suppress_msvcrt_asserts
 

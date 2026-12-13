@@ -245,6 +245,13 @@ should_audit(PyInterpreterState *interp)
 }
 
 
+static PyObject *
+sys_audit_hook_active(PyObject *self, PyObject *Py_UNUSED(ignored))
+{
+    return PyBool_FromLong(should_audit(_PyInterpreterState_GET()));
+}
+
+
 static int
 sys_audit_tstate(PyThreadState *ts, const char *event,
                  const char *argFormat, va_list vargs)
@@ -2893,6 +2900,8 @@ static PyMethodDef sys_methods[] = {
     /* Might as well keep this in alphabetic order */
     SYS_ADDAUDITHOOK_METHODDEF
     SYS_AUDIT_METHODDEF
+    {"_audit_hook_active", sys_audit_hook_active, METH_NOARGS,
+     PyDoc_STR("Return whether audit events currently have any consumers.")},
     {"breakpointhook", _PyCFunction_CAST(sys_breakpointhook),
      METH_FASTCALL | METH_KEYWORDS, breakpointhook_doc},
     SYS__CLEAR_INTERNAL_CACHES_METHODDEF
