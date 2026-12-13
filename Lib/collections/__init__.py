@@ -358,6 +358,9 @@ try:
 except ImportError:
     _tuplegetter = lambda index, doc: property(_itemgetter(index), doc=doc)
 
+_new_templates = {}
+
+
 def namedtuple(typename, field_names, *, rename=False, defaults=None, module=None):
     """Returns a new subclass of tuple with named fields.
 
@@ -443,8 +446,18 @@ def namedtuple(typename, field_names, *, rename=False, defaults=None, module=Non
         '__builtins__': {},
         '__name__': f'namedtuple_{typename}',
     }
-    code = f'lambda _cls, {arg_list}: _tuple_new(_cls, ({arg_list}))'
-    __new__ = eval(code, namespace)
+    # The body only uses positional locals. Keep compilation for names
+    # subject to Unicode identifier normalization and for large tuples.
+    reusable = num_fields <= 32 and arg_list.isascii()
+    template = _new_templates.get(num_fields) if reusable else None
+    if template is None:
+        code = f'lambda _cls, {arg_list}: _tuple_new(_cls, ({arg_list}))'
+        __new__ = eval(code, namespace)
+        if reusable:
+            _new_templates[num_fields] = __new__.__code__
+    else:
+        code = template.replace(co_varnames=('_cls',) + field_names)
+        __new__ = type(namedtuple)(code, namespace)
     __new__.__name__ = '__new__'
     __new__.__doc__ = f'Create new instance of {typename}({arg_list})'
     if defaults is not None:
