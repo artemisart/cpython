@@ -353,6 +353,7 @@ class TestChainMap(unittest.TestCase):
 TestNT = namedtuple('TestNT', 'x y z')    # type used for pickle tests
 
 class TestNamedTuple(unittest.TestCase):
+
     def test_new_independent_constructors(self):
         First = namedtuple('First', 'x y', defaults=[1])
         Second = namedtuple('Second', 'name score', defaults=[2])
@@ -363,7 +364,16 @@ class TestNamedTuple(unittest.TestCase):
                          ('_cls', 'name', 'score'))
         with self.assertRaises(TypeError):
             Second(x=3)
+        Third = namedtuple('Third', 'kind count')
+        self.assertEqual(Third(kind='B', count=4), ('B', 4))
+        self.assertIsNot(Second.__new__.__code__, Third.__new__.__code__)
 
+    def test_new_positions(self):
+        namedtuple('Short', 'x y')
+        pair = namedtuple('Long', 'length width')
+        reference = eval('lambda _cls, length, width: _tuple_new(_cls, (length, width))')
+        self.assertEqual(list(pair.__new__.__code__.co_positions()),
+                         list(reference.__code__.co_positions()))
 
     def test_factory(self):
         Point = namedtuple('Point', 'x y')

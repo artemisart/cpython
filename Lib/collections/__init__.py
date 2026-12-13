@@ -448,16 +448,23 @@ def namedtuple(typename, field_names, *, rename=False, defaults=None, module=Non
     }
     # The body only uses positional locals. Keep compilation for names
     # subject to Unicode identifier normalization and for large tuples.
-    reusable = num_fields <= 32 and arg_list.isascii()
-    template = _new_templates.get(num_fields) if reusable else None
+    # Match the column offsets of the generated lambda as well.
+    reusable = num_fields <= 32 and len(arg_list) <= 1024 and arg_list.isascii()
+    if reusable:
+        widths = tuple(map(len, field_names))
+        template = _new_templates.get(widths)
+    else:
+        template = None
     if template is None:
         code = f'lambda _cls, {arg_list}: _tuple_new(_cls, ({arg_list}))'
         __new__ = eval(code, namespace)
         if reusable:
-            _new_templates[num_fields] = __new__.__code__
+            if len(_new_templates) >= 64:
+                _new_templates.clear()
+            _new_templates[widths] = __new__.__code__
     else:
         code = template.replace(co_varnames=('_cls',) + field_names)
-        __new__ = type(namedtuple)(code, namespace)
+        __new__ = _function_type(code, namespace)
     __new__.__name__ = '__new__'
     __new__.__doc__ = f'Create new instance of {typename}({arg_list})'
     if defaults is not None:
@@ -544,6 +551,9 @@ def namedtuple(typename, field_names, *, rename=False, defaults=None, module=Non
         result.__module__ = module
 
     return result
+
+
+_function_type = type(namedtuple)
 
 
 ########################################################################
