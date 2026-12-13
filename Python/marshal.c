@@ -1677,6 +1677,39 @@ r_ref(PyObject *o, int flag, RFILE *p)
     return o;
 }
 
+static inline PyObject *
+r_read_ref(RFILE *p)
+{
+    long n = r_long(p);
+    if (n < 0 || n >= PyList_GET_SIZE(p->refs)) {
+        if (!PyErr_Occurred()) {
+            PyErr_SetString(PyExc_ValueError, "bad marshal data (invalid reference)");
+        }
+        return NULL;
+    }
+    PyObject *v = PyList_GET_ITEM(p->refs, n);
+    if (v == Py_None) {
+        PyErr_SetString(PyExc_ValueError, "bad marshal data (invalid reference)");
+        return NULL;
+    }
+    return Py_NewRef(v);
+}
+
+static PyObject *r_object(RFILE *);
+
+static inline PyObject *
+r_sequence_item(RFILE *p)
+{
+    /* References are leaves. Keep the recursive reader for streams and
+       for reporting excessive nesting, even for a reference. */
+    if (p->ptr != NULL && p->ptr < p->end && *p->ptr == TYPE_REF &&
+        p->depth < MAX_MARSHAL_STACK_DEPTH) {
+        p->ptr++;
+        return r_read_ref(p);
+    }
+    return r_object(p);
+}
+
 static PyObject *
 r_object(RFILE *p)
 {
@@ -1929,7 +1962,7 @@ r_object(RFILE *p)
             break;
 
         for (i = 0; i < n; i++) {
-            v2 = r_object(p);
+            v2 = r_sequence_item(p);
             if ( v2 == NULL ) {
                 if (!PyErr_Occurred())
                     PyErr_SetString(PyExc_TypeError,
@@ -1956,7 +1989,7 @@ r_object(RFILE *p)
         if (v == NULL)
             break;
         for (i = 0; i < n; i++) {
-            v2 = r_object(p);
+            v2 = r_sequence_item(p);
             if ( v2 == NULL ) {
                 if (!PyErr_Occurred())
                     PyErr_SetString(PyExc_TypeError,
@@ -2210,20 +2243,7 @@ r_object(RFILE *p)
         break;
 
     case TYPE_REF:
-        n = r_long(p);
-        if (n < 0 || n >= PyList_GET_SIZE(p->refs)) {
-            if (!PyErr_Occurred()) {
-                PyErr_SetString(PyExc_ValueError,
-                    "bad marshal data (invalid reference)");
-            }
-            break;
-        }
-        v = PyList_GET_ITEM(p->refs, n);
-        if (v == Py_None) {
-            PyErr_SetString(PyExc_ValueError, "bad marshal data (invalid reference)");
-            break;
-        }
-        retval = Py_NewRef(v);
+        retval = r_read_ref(p);
         break;
 
     case TYPE_SLICE:

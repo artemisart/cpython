@@ -431,6 +431,31 @@ class BugsTestCase(unittest.TestCase):
         nested = marshal.loads(marshal.dumps(frozendict({'x': fd, 'y': fd})))
         self.assertIs(nested['x'], nested['y'])
 
+    def test_reference_reader(self):
+        # A list containing itself twice, through two reference records.
+        data = b'\xdb\x02\x00\x00\x00' + b'r\x00\x00\x00\x00' * 2
+        for load in (marshal.loads, lambda b: marshal.load(io.BytesIO(b))):
+            items = load(data)
+            self.assertIs(items[0], items)
+            self.assertIs(items[1], items)
+            for size in range(1, 5):
+                with self.assertRaises(EOFError):
+                    load(data[:-size])
+            with self.assertRaises(ValueError):
+                load(data[:-4] + b'\x01\x00\x00\x00')
+
+    def test_reference_in_tuple(self):
+        # A flagged string followed by a reference to it.
+        data = b')\x02\xfa\x03abc' + b'r\x00\x00\x00\x00'
+        for load in (marshal.loads, lambda b: marshal.load(io.BytesIO(b))):
+            a, b = load(data)
+            self.assertIs(a, b)
+            with self.assertRaises(ValueError):
+                load(data[:-4] + b'\xff' * 4)
+            # Referring to the unfinished tuple itself is invalid.
+            with self.assertRaises(ValueError):
+                load(b'\xa9\x01r\x00\x00\x00\x00')
+
     def test_loads_reference_loop_list(self):
         data = b'\xdb\x01\x00\x00\x00r\x00\x00\x00\x00' # [<R>]
         a = marshal.loads(data)
