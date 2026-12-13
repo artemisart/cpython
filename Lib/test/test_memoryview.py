@@ -1236,6 +1236,30 @@ class OtherTest(unittest.TestCase):
             c[1:50:2] = range(0, 49, 2)
             self.assertEqual(b.tolist(), c)
 
+    def test_richcompare_contiguous_ints(self):
+        # One differing item at each position, with the bytes of the
+        # items of the same format equal or not.
+        for fmt in 'bBhHiIlLqQ':
+            for n in (1, 2, 15, 16, 17, 33):
+                a = array.array(fmt, range(n))
+                self.assertEqual(memoryview(a), memoryview(a[:]))
+                self.assertEqual(memoryview(a), memoryview(a * 1))
+                for i in range(n):
+                    b = a[:]
+                    b[i] += 1
+                    self.assertNotEqual(memoryview(a), memoryview(b))
+                    self.assertNotEqual(memoryview(a), b)
+                    # strided views are compared item by item
+                    self.assertNotEqual(memoryview(a)[::-1],
+                                        memoryview(b)[::-1])
+                self.assertNotEqual(memoryview(a), memoryview(a[1:]))
+        a = array.array('B', range(20))
+        self.assertEqual(memoryview(a)[2:18], memoryview(bytes(range(2, 18))))
+        self.assertNotEqual(memoryview(a)[2:18], bytes(range(3, 19)))
+        # bytes of items that are equal as values but not as bytes
+        self.assertEqual(memoryview(b'\x00\x01').cast('?'),
+                         memoryview(b'\x00\x02').cast('?'))
+
 
 @threading_helper.requires_working_threading()
 @support.requires_resource("cpu")

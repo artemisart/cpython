@@ -3707,7 +3707,8 @@ memory_richcompare_pinned(PyObject *v, PyObject *w, int op)
     }
 
     /* Use fast unpacking for identical primitive C type formats. */
-    if (get_native_fmtchar(&vfmt, vv->format) < 0)
+    Py_ssize_t vsize = get_native_fmtchar(&vfmt, vv->format);
+    if (vsize < 0)
         vfmt = "_";
     if (get_native_fmtchar(&wfmt, ww->format) < 0)
         wfmt = "_";
@@ -3729,7 +3730,16 @@ memory_richcompare_pinned(PyObject *v, PyObject *w, int op)
         }
     }
 
-    if (vv->ndim == 0) {
+    if (unpack_v == NULL && strchr("bBchHiIlLqQnN", vfmt[0]) != NULL
+        && vv->ndim > 0 && vv->itemsize == vsize && ww->itemsize == vsize
+        && vv->len == ww->len
+        && PyBuffer_IsContiguous(vv, 'C') && PyBuffer_IsContiguous(ww, 'C'))
+    {
+        /* Integer items compare equal if their bytes do. This excludes
+           floats (NaN, -0.0) and '?' (any non-zero value is True). */
+        equal = memcmp(vv->buf, ww->buf, vv->len) == 0;
+    }
+    else if (vv->ndim == 0) {
         equal = unpack_cmp(vv->buf, ww->buf,
                            vfmt, unpack_v, unpack_w);
     }
