@@ -561,6 +561,23 @@ class BaseBytesTest:
                             self.assertIs(getattr(data, name)(), expected,
                                           (name, bytes(data)))
 
+    def test_swapcase_blocks(self):
+        # Long inputs are converted in blocks: check each byte value at
+        # several positions, with lengths around the block size.
+        for n in (1, 2, 31, 32, 33, 63, 64, 65, 100, 129):
+            for i in sorted({0, 1, 63, 64, n - 2, n - 1}):
+                if not 0 <= i < n:
+                    continue
+                for c in range(256):
+                    data = bytearray(b'aZ0') * n
+                    data = data[:n]
+                    data[i] = c
+                    expected = bytes(
+                        b ^ 0x20 if 65 <= b <= 90 or 97 <= b <= 122 else b
+                        for b in data)
+                    self.assertEqual(self.type2test(data).swapcase(),
+                                     expected)
+
     def test_hex(self):
         self.assertRaises(TypeError, self.type2test.hex)
         self.assertRaises(TypeError, self.type2test.hex, 1)

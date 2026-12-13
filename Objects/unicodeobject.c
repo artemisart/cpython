@@ -13579,6 +13579,14 @@ static PyObject *
 unicode_swapcase_impl(PyObject *self)
 /*[clinic end generated code: output=5d28966bf6d7b2af input=85bc39a9b4e8ee91]*/
 {
+    if (PyUnicode_IS_ASCII(self)) {
+        PyObject *res = PyUnicode_New(PyUnicode_GET_LENGTH(self), 127);
+        if (res != NULL) {
+            _Py_bytes_swapcase(PyUnicode_DATA(res), PyUnicode_DATA(self),
+                               PyUnicode_GET_LENGTH(self));
+        }
+        return res;
+    }
     return case_operation(self, do_swapcase);
 }
 

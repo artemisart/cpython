@@ -356,19 +356,22 @@ to lowercase ASCII and vice versa.");
 void
 _Py_bytes_swapcase(char *result, const char *s, Py_ssize_t len)
 {
-    Py_ssize_t i;
+    Py_ssize_t i = 0;
 
-    for (i = 0; i < len; i++) {
-        int c = Py_CHARMASK(*s++);
-        if (Py_ISLOWER(c)) {
-            *result = Py_TOUPPER(c);
+    /* Flip bit 5 of every letter.  Fixed-size blocks through a local buffer
+       are vectorized whatever a profile says about the length of the input
+       and whether result and s overlap. */
+    for (; len - i >= BLOCK; i += BLOCK) {
+        unsigned char tmp[BLOCK];
+        for (int j = 0; j < BLOCK; j++) {
+            unsigned char c = (unsigned char)s[i + j];
+            tmp[j] = c ^ (IS_ALPHA(c) << 5);
         }
-        else if (Py_ISUPPER(c)) {
-            *result = Py_TOLOWER(c);
-        }
-        else
-            *result = c;
-        result++;
+        memcpy(result + i, tmp, BLOCK);
+    }
+    for (; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        result[i] = c ^ (IS_ALPHA(c) << 5);
     }
 }
 

@@ -921,6 +921,19 @@ class StrTest(string_tests.StringLikeTest,
                         self.assertIs(text.isupper(),
                                       has_upper and not has_lower, text)
 
+    def test_swapcase_ascii_blocks(self):
+        for n in (1, 2, 31, 32, 33, 63, 64, 65, 100, 129):
+            for i in sorted({0, 1, 63, 64, n - 2, n - 1}):
+                if not 0 <= i < n:
+                    continue
+                for c in range(128):
+                    text = ('aZ0' * n)[:n]
+                    text = text[:i] + chr(c) + text[i + 1:]
+                    expected = ''.join(
+                        ch.upper() if ch.islower() else ch.lower()
+                        for ch in text)
+                    self.assertEqual(text.swapcase(), expected)
+
     def test_isprintable(self):
         self.assertTrue("".isprintable())
         self.assertTrue(" ".isprintable())
