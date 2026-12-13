@@ -1740,6 +1740,48 @@ class LongTest(unittest.TestCase):
         x2 = (MASK//2 + 1) * (MASK+1)
         self.assertEqual(x + x2, MASK * (MASK + 1))
 
+    def test_long_add_sub_blocks(self):
+        # x_add() and x_sub() work on blocks of digits: check lengths
+        # around the block size, carries and borrows that run through
+        # the digits, and a carry that dies in the longer operand.
+        def reference(x, y, sign):
+            # x + sign*y, one digit at a time (x >= y if sign < 0)
+            r = carry = 0
+            for i in range(0, x.bit_length() + SHIFT, SHIFT):
+                s = ((x >> i) & MASK) + sign * ((y >> i) & MASK) + carry
+                r |= (s & MASK) << i
+                carry = s >> SHIFT
+            return r
+
+        def make(n, kind, p):
+            d = [0] * n
+            if kind == 0:
+                d = [random.getrandbits(SHIFT) for _ in range(n)]
+            elif kind == 1:
+                d = [MASK] * n
+            elif kind == 2:
+                d = [MASK] * n
+                d[p] = 0
+            else:
+                d[p] = 1
+            d[-1] = d[-1] or 1
+            return sum(v << (SHIFT * i) for i, v in enumerate(d))
+
+        sizes = (1, 2, 15, 16, 17, 18, 32, 33, 34, 50)
+        for n in sizes:
+            for m in sizes:
+                if m > n:
+                    continue
+                for p in range(m):
+                    for x in (make(n, 0, p), make(n, 1, p), make(n, 2, p),
+                              make(n, 3, p)):
+                        for y in (make(m, 0, p), make(m, 1, p), make(m, 3, p)):
+                            big, small = max(x, y), min(x, y)
+                            self.assertEqual(x + y, reference(big, small, 1))
+                            self.assertEqual(x - y, reference(big, small, -1)
+                                             * (1 if x >= y else -1))
+                            self.assertEqual(-x + y, -(x - y))
+
     def test_karatsuba_single_digit_parts(self):
         # gh-100687: k_mul() adds the halves of its operands with x_add(),
         # and those halves can be single digits.
