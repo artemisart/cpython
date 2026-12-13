@@ -930,6 +930,89 @@ nfc_nfkc(PyObject *self, PyObject *input, int k)
 // which constructs the quickcheck data.
 typedef enum {YES = 0, MAYBE = 1, NO = 2} QuickcheckResult;
 
+/* Return true if the 16 characters starting at index I are all below LIMIT.
+ * The block has a constant size and no early exit, so that it can be
+ * vectorized. */
+#define ALL_BELOW(TYPE)                                                 \
+    do {                                                                \
+        const TYPE *s = (const TYPE *)data + i;                         \
+        TYPE max = 0;                                                   \
+        for (int j = 0; j < 16; j++) {                                  \
+            max = s[j] > max ? s[j] : max;                              \
+        }                                                               \
+        return max < limit;                                             \
+    } while (0)
+
+static inline bool
+block_below(int kind, const void *data, Py_ssize_t i, unsigned limit)
+{
+    if (kind == PyUnicode_1BYTE_KIND) {
+        ALL_BELOW(Py_UCS1);
+    }
+    if (kind == PyUnicode_2BYTE_KIND) {
+        ALL_BELOW(Py_UCS2);
+    }
+    ALL_BELOW(Py_UCS4);
+}
+
+/* The loop of is_normalized_quickcheck().  It is inlined for each KIND,
+ * so that the kind of the string is constant inside the loop. */
+static inline Py_ALWAYS_INLINE QuickcheckResult
+quickcheck_loop(int kind, const void *data, Py_ssize_t len, unsigned limit,
+                int quickcheck_shift, bool yes_only)
+{
+    Py_ssize_t i = 0, retry = 0, gap = 64;
+    unsigned char prev_combining = 0;
+    QuickcheckResult result = YES; /* certainly normalized, unless we find something */
+
+    while (i < len) {
+        Py_ssize_t end = len;
+        if (len - i >= 16) {
+            if (i >= retry) {
+                if (block_below(kind, data, i, limit)) {
+                    /* All of them have combining class 0 and are YES. */
+                    i += 16;
+                    gap = 64;
+                    prev_combining = 0;
+                    continue;
+                }
+                /* Back off, so that text that is not trivial does not pay
+                   for the block test. */
+                retry = i + gap;
+                gap = Py_MIN(gap * 2, 1024);
+            }
+            end = Py_MIN(retry, len);
+        }
+        while (i < end) {
+            Py_UCS4 ch = PyUnicode_READ(kind, data, i++);
+            if (ch < limit) {
+                prev_combining = 0;
+                continue;
+            }
+            const _PyUnicode_DatabaseRecord *record = _getrecord_ex(ch);
+
+            unsigned char combining = record->combining;
+            if (combining && prev_combining > combining)
+                return NO; /* non-canonical sort order, not normalized */
+            prev_combining = combining;
+
+            unsigned char quickcheck_whole = record->normalization_quick_check;
+            if (yes_only) {
+                if (quickcheck_whole & (3 << quickcheck_shift))
+                    return MAYBE;
+            } else {
+                switch ((quickcheck_whole >> quickcheck_shift) & 3) {
+                case NO:
+                  return NO;
+                case MAYBE:
+                  result = MAYBE; /* this string might need normalization */
+                }
+            }
+        }
+    }
+    return result;
+}
+
 /* Run the Unicode normalization "quickcheck" algorithm.
  *
  * Return YES or NO if quickcheck determines the input is certainly
@@ -955,43 +1038,26 @@ is_normalized_quickcheck(PyObject *self, PyObject *input, bool nfc, bool k,
         return YES;
     }
 
-    Py_ssize_t i, len;
-    int kind;
-    const void *data;
-    unsigned char prev_combining = 0;
-
     /* The two quickcheck bits at this shift have type QuickcheckResult. */
     int quickcheck_shift = (nfc ? 4 : 0) + (k ? 2 : 0);
 
-    QuickcheckResult result = YES; /* certainly normalized, unless we find something */
+    /* Characters below this limit have combining class 0 and are YES for
+       the form, so they can be skipped without looking them up. */
+    unsigned limit = k ? 0xA0 : (nfc ? 0x300 : 0xC0);
 
-    i = 0;
-    kind = PyUnicode_KIND(input);
-    data = PyUnicode_DATA(input);
-    len = PyUnicode_GET_LENGTH(input);
-    while (i < len) {
-        Py_UCS4 ch = PyUnicode_READ(kind, data, i++);
-        const _PyUnicode_DatabaseRecord *record = _getrecord_ex(ch);
-
-        unsigned char combining = record->combining;
-        if (combining && prev_combining > combining)
-            return NO; /* non-canonical sort order, not normalized */
-        prev_combining = combining;
-
-        unsigned char quickcheck_whole = record->normalization_quick_check;
-        if (yes_only) {
-            if (quickcheck_whole & (3 << quickcheck_shift))
-                return MAYBE;
-        } else {
-            switch ((quickcheck_whole >> quickcheck_shift) & 3) {
-            case NO:
-              return NO;
-            case MAYBE:
-              result = MAYBE; /* this string might need normalization */
-            }
-        }
+    int kind = PyUnicode_KIND(input);
+    const void *data = PyUnicode_DATA(input);
+    Py_ssize_t len = PyUnicode_GET_LENGTH(input);
+    if (kind == PyUnicode_1BYTE_KIND) {
+        return quickcheck_loop(PyUnicode_1BYTE_KIND, data, len, limit,
+                               quickcheck_shift, yes_only);
     }
-    return result;
+    if (kind == PyUnicode_2BYTE_KIND) {
+        return quickcheck_loop(PyUnicode_2BYTE_KIND, data, len, limit,
+                               quickcheck_shift, yes_only);
+    }
+    return quickcheck_loop(PyUnicode_4BYTE_KIND, data, len, limit,
+                           quickcheck_shift, yes_only);
 }
 
 /*[clinic input]

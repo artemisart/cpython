@@ -1191,6 +1191,40 @@ class UnicodeMiscTest(unittest.TestCase):
                     self.assertEqual(self.db.normalize(form, norm), norm)
                     self.assertTrue(self.db.is_normalized(form, norm))
 
+    def test_normalize_blocks(self):
+        # Long runs of trivial characters are skipped in blocks.
+        forms = ('NFC', 'NFD', 'NFKC', 'NFKD')
+        # Every character below the limit of any form is skipped, so
+        # it must not change, except the ones that decompose.
+        for c in map(chr, range(0x300)):
+            for form in forms:
+                expected = unicodedata.normalize(form, c) * 40
+                for tail in '', '\u4e00', '\U00010000':
+                    with self.subTest(c=c, form=form, tail=tail):
+                        s = c * 40 + tail
+                        self.assertEqual(unicodedata.normalize(form, s),
+                                         expected + tail)
+                        self.assertEqual(unicodedata.is_normalized(form, s),
+                                         expected == c * 40)
+        # A character that changes at each position and length near
+        # the block size.
+        for form in forms:
+            for c in '\u0340', '\xa0', '\xc0', '\u0300\u0301', '\u212b':
+                norm = unicodedata.normalize(form, c)
+                for tail in '', '\u4e00', '\U00010000':
+                    for n in 1, 15, 16, 17, 31, 32, 33:
+                        for pos in range(n):
+                            s = '_' * pos + c + '_' * (n - pos - 1) + tail
+                            with self.subTest(form=form, c=c, n=n, pos=pos,
+                                              tail=tail):
+                                expected = ('_' * pos + norm +
+                                            '_' * (n - pos - 1) + tail)
+                                self.assertEqual(
+                                    unicodedata.normalize(form, s), expected)
+                                self.assertEqual(
+                                    unicodedata.is_normalized(form, s),
+                                    s == expected)
+
     def test_bug_1704793(self):
         self.assertEqual(self.db.lookup("GOTHIC LETTER FAIHU"), '\U00010346')
 
