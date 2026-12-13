@@ -6536,6 +6536,56 @@ _PyUnicode_GetNameCAPI(void)
 
 /* --- Unicode Escape Codec ----------------------------------------------- */
 
+/* Write the bytes of s before the next backslash to the writer if there are
+   at least 64 of them, and return their number.  Return 0 if there are
+   fewer, and -1 on error.  At least 64 bytes must be available. */
+static Py_ssize_t
+write_run_before_backslash(_PyUnicodeWriter *writer, const char *s,
+                           const char *end)
+{
+    /* A loop of constant size without early exit can be vectorized,
+       unlike a call to memchr() that finds a backslash soon. */
+    char found = 0;
+    for (int i = 0; i < 64; i++) {
+        found |= (s[i] == '\\');
+    }
+    if (found) {
+        return 0;
+    }
+    const char *backslash = memchr(s + 64, '\\', end - s - 64);
+    Py_ssize_t n = (backslash != NULL ? backslash : end) - s;
+    if (_PyUnicodeWriter_WriteLatin1String(writer, s, n) < 0) {
+        return -1;
+    }
+    return n;
+}
+
+/* Decode loop head: copy a long run of ordinary characters at once, and set
+   stop to the end of the characters to decode one by one.  After a failure,
+   skip more and more characters, so that text full of escapes does not pay
+   for the search.  The caller must recompute stop after the error handler
+   changed the input. */
+#define NEXT_RUN                                                          \
+    do {                                                                  \
+        stop = end;                                                       \
+        if (end - s >= 64) {                                              \
+            Py_ssize_t n = write_run_before_backslash(&writer, s, end);   \
+            if (n < 0) {                                                  \
+                goto onError;                                             \
+            }                                                             \
+            if (n > 0) {                                                  \
+                /* Decode the escape that ends the run, then search. */   \
+                s += n;                                                   \
+                gap = 64;                                                 \
+                stop = s < end ? s + 1 : end;                             \
+            }                                                             \
+            else {                                                        \
+                stop = s + Py_MIN(gap, end - s);                          \
+                gap = Py_MIN(gap * 2, 1024);                              \
+            }                                                             \
+        }                                                                 \
+    } while (0)
+
 PyObject *
 _PyUnicode_DecodeUnicodeEscapeInternal2(const char *s,
                                Py_ssize_t size,
@@ -6548,6 +6598,8 @@ _PyUnicode_DecodeUnicodeEscapeInternal2(const char *s,
     const char *initial_starts = starts;
     _PyUnicodeWriter writer;
     const char *end;
+    const char *stop;            /* end of the characters decoded one by one */
+    Py_ssize_t gap = 64;         /* characters to skip after a failed search */
     PyObject *errorHandler = NULL;
     PyObject *exc = NULL;
     _PyUnicode_Name_CAPI *ucnhash_capi;
@@ -6574,7 +6626,9 @@ _PyUnicode_DecodeUnicodeEscapeInternal2(const char *s,
     }
 
     end = s + size;
-    while (s < end) {
+  next_run:
+    NEXT_RUN;
+    while (s < stop) {
         unsigned char c = (unsigned char) *s++;
         Py_UCS4 ch;
         int count;
@@ -6757,7 +6811,7 @@ _PyUnicode_DecodeUnicodeEscapeInternal2(const char *s,
       incomplete:
         if (consumed) {
             *consumed = startinpos;
-            break;
+            goto done;
         }
       error:;
         Py_ssize_t endinpos = s-starts;
@@ -6770,11 +6824,16 @@ _PyUnicode_DecodeUnicodeEscapeInternal2(const char *s,
             goto onError;
         }
         assert(end - s <= writer.size - writer.pos);
+        stop = s;  /* the input may have changed */
 
 #undef WRITE_ASCII_CHAR
 #undef WRITE_CHAR
     }
+    if (s < end) {
+        goto next_run;
+    }
 
+  done:
     Py_XDECREF(errorHandler);
     Py_XDECREF(exc);
     return _PyUnicodeWriter_Finish(&writer);
@@ -6947,6 +7006,8 @@ _PyUnicode_DecodeRawUnicodeEscapeStateful(const char *s,
     const char *starts = s;
     _PyUnicodeWriter writer;
     const char *end;
+    const char *stop;            /* end of the characters decoded one by one */
+    Py_ssize_t gap = 64;         /* characters to skip after a failed search */
     PyObject *errorHandler = NULL;
     PyObject *exc = NULL;
 
@@ -6968,7 +7029,9 @@ _PyUnicode_DecodeRawUnicodeEscapeStateful(const char *s,
     }
 
     end = s + size;
-    while (s < end) {
+  next_run:
+    NEXT_RUN;
+    while (s < stop) {
         unsigned char c = (unsigned char) *s++;
         Py_UCS4 ch;
         int count;
@@ -7047,7 +7110,7 @@ _PyUnicode_DecodeRawUnicodeEscapeStateful(const char *s,
       incomplete:
         if (consumed) {
             *consumed = startinpos;
-            break;
+            goto done;
         }
       error:;
         Py_ssize_t endinpos = s-starts;
@@ -7060,9 +7123,15 @@ _PyUnicode_DecodeRawUnicodeEscapeStateful(const char *s,
             goto onError;
         }
         assert(end - s <= writer.size - writer.pos);
+        stop = s;  /* the input may have changed */
 
 #undef WRITE_CHAR
     }
+    if (s < end) {
+        goto next_run;
+    }
+
+  done:
     Py_XDECREF(errorHandler);
     Py_XDECREF(exc);
     return _PyUnicodeWriter_Finish(&writer);

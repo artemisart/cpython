@@ -2807,6 +2807,43 @@ class UnicodeEscapeTest(ReadTest, unittest.TestCase):
 
     test_lone_surrogates = None
 
+    def test_decode_runs(self):
+        # Long runs without a backslash are copied at once.
+        parts = [(b'\\x', '\\x') if self.encoding.startswith('raw')
+                 else (b'\\n', '\n'),
+                 (b'\\u20ac', '\u20ac'), (b'\xe9', '\xe9')]
+        for n in 0, 1, 63, 64, 65, 127, 128, 200:
+            for run in b'a', b'\xe9':
+                for part, expected in parts:
+                    for lead in 0, 3, 70:
+                        for tail in 0, 5, 64, 130:
+                            data = (b'z' * lead + run * n + part +
+                                    b'y' * tail + run * n)
+                            text = ('z' * lead + run.decode('latin1') * n +
+                                    expected + 'y' * tail +
+                                    run.decode('latin1') * n)
+                            with self.subTest(n=n, run=run, part=part,
+                                              lead=lead, tail=tail):
+                                self.assertEqual(
+                                    data.decode(self.encoding), text)
+                                self.assertEqual(
+                                    codecs.decode(data, self.encoding,
+                                                  'replace'), text)
+        # An error after a run, with a handler.
+        for n in 64, 100:
+            data = b'a' * n + b'\\u12' + b'z' * n
+            self.assertEqual(data.decode(self.encoding, 'replace'),
+                             'a' * n + '\ufffd' + 'z' * n)
+            self.assertEqual(data.decode(self.encoding, 'ignore'),
+                             'a' * n + 'z' * n)
+            with self.assertRaises(UnicodeDecodeError) as cm:
+                data.decode(self.encoding)
+            self.assertEqual(cm.exception.start, n)
+        # An incomplete escape at the end, not consumed yet.
+        data = b'a' * 100 + b'\\u12'
+        decode = getattr(codecs, self.encoding.replace('-', '_') + '_decode')
+        self.assertEqual(decode(data, 'strict', False), ('a' * 100, 100))
+
     def test_empty(self):
         self.assertEqual(codecs.unicode_escape_encode(""), (b"", 0))
         self.assertEqual(codecs.unicode_escape_decode(b""), ("", 0))
@@ -2955,6 +2992,43 @@ class RawUnicodeEscapeTest(ReadTest, unittest.TestCase):
     encoding = "raw-unicode-escape"
 
     test_lone_surrogates = None
+
+    def test_decode_runs(self):
+        # Long runs without a backslash are copied at once.
+        parts = [(b'\\x', '\\x') if self.encoding.startswith('raw')
+                 else (b'\\n', '\n'),
+                 (b'\\u20ac', '\u20ac'), (b'\xe9', '\xe9')]
+        for n in 0, 1, 63, 64, 65, 127, 128, 200:
+            for run in b'a', b'\xe9':
+                for part, expected in parts:
+                    for lead in 0, 3, 70:
+                        for tail in 0, 5, 64, 130:
+                            data = (b'z' * lead + run * n + part +
+                                    b'y' * tail + run * n)
+                            text = ('z' * lead + run.decode('latin1') * n +
+                                    expected + 'y' * tail +
+                                    run.decode('latin1') * n)
+                            with self.subTest(n=n, run=run, part=part,
+                                              lead=lead, tail=tail):
+                                self.assertEqual(
+                                    data.decode(self.encoding), text)
+                                self.assertEqual(
+                                    codecs.decode(data, self.encoding,
+                                                  'replace'), text)
+        # An error after a run, with a handler.
+        for n in 64, 100:
+            data = b'a' * n + b'\\u12' + b'z' * n
+            self.assertEqual(data.decode(self.encoding, 'replace'),
+                             'a' * n + '\ufffd' + 'z' * n)
+            self.assertEqual(data.decode(self.encoding, 'ignore'),
+                             'a' * n + 'z' * n)
+            with self.assertRaises(UnicodeDecodeError) as cm:
+                data.decode(self.encoding)
+            self.assertEqual(cm.exception.start, n)
+        # An incomplete escape at the end, not consumed yet.
+        data = b'a' * 100 + b'\\u12'
+        decode = getattr(codecs, self.encoding.replace('-', '_') + '_decode')
+        self.assertEqual(decode(data, 'strict', False), ('a' * 100, 100))
 
     def test_empty(self):
         self.assertEqual(codecs.raw_unicode_escape_encode(""), (b"", 0))
