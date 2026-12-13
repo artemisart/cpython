@@ -1677,7 +1677,7 @@ r_ref(PyObject *o, int flag, RFILE *p)
     return o;
 }
 
-static inline PyObject *
+static inline Py_ALWAYS_INLINE PyObject *
 r_read_ref(RFILE *p)
 {
     long n = r_long(p);
@@ -1697,15 +1697,28 @@ r_read_ref(RFILE *p)
 
 static PyObject *r_object(RFILE *);
 
-static inline PyObject *
+static inline Py_ALWAYS_INLINE PyObject *
 r_sequence_item(RFILE *p)
 {
-    /* References are leaves. Keep the recursive reader for streams and
-       for reporting excessive nesting, even for a reference. */
-    if (p->ptr != NULL && p->ptr < p->end && *p->ptr == TYPE_REF &&
-        p->depth < MAX_MARSHAL_STACK_DEPTH) {
-        p->ptr++;
-        return r_read_ref(p);
+    /* Read common leaves without creating another reader frame. Leave
+       streams, truncation and the recursion limit to the general reader. */
+    if (p->ptr != NULL && p->depth < MAX_MARSHAL_STACK_DEPTH) {
+        Py_ssize_t left = p->end - p->ptr;
+        if (left >= 2) {
+            if (*p->ptr == TYPE_REF) {
+                p->ptr++;
+                return r_read_ref(p);
+            }
+            if (*p->ptr == TYPE_SHORT_ASCII) {
+                Py_ssize_t n = (unsigned char)p->ptr[1];
+                if (left - 2 >= n) {
+                    const char *start = p->ptr + 2;
+                    p->ptr = start + n;
+                    return PyUnicode_FromKindAndData(PyUnicode_1BYTE_KIND,
+                                                     start, n);
+                }
+            }
+        }
     }
     return r_object(p);
 }

@@ -444,6 +444,15 @@ class BugsTestCase(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load(data[:-4] + b'\x01\x00\x00\x00')
 
+    def test_short_ascii_in_sequence(self):
+        for header in (b')\x01', b'[\x01\x00\x00\x00'):
+            for n in (0, 1, 128, 255):
+                data = header + b'z' + bytes([n]) + b'x' * n
+                for load in (marshal.loads, lambda b: marshal.load(io.BytesIO(b))):
+                    self.assertEqual(load(data)[0], 'x' * n)
+                    with self.assertRaises(EOFError):
+                        load(data[:-1])
+
     def test_reference_in_tuple(self):
         # A flagged string followed by a reference to it.
         data = b')\x02\xfa\x03abc' + b'r\x00\x00\x00\x00'
