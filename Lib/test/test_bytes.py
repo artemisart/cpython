@@ -2591,6 +2591,31 @@ class AssortedBytesTest(unittest.TestCase):
         self.assertEqual(f(ByteArraySubclass.Nested(b"abc")), "Nested(b'abc')")
         self.assertEqual(f(ByteArraySubclass.Ŭñıçöđë(b"abc")), "Ŭñıçöđë(b'abc')")
 
+    def test_repr_blocks(self):
+        # repr() counts the bytes in blocks: put each byte value at several
+        # positions around the block sizes.
+        def expected(data):
+            quote = '"' if b"'" in data and b'"' not in data else "'"
+            escapes = {'\\': '\\\\', '\t': '\\t', '\n': '\\n', '\r': '\\r',
+                       quote: '\\' + quote}
+            return 'b' + quote + ''.join(
+                escapes.get(c) or
+                ('\\x%02x' % ord(c) if c < ' ' or c >= '\x7f' else c)
+                for c in data.decode('latin-1')) + quote
+        for n in (1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 200):
+            for pos in {0, n // 2, n - 1}:
+                for i in range(256):
+                    data = b'a' * pos + bytes([i]) + b'a' * (n - pos - 1)
+                    self.assertEqual(repr(data), expected(data))
+                    self.assertEqual(repr(bytearray(data)),
+                                     f'bytearray({expected(data)})')
+        data = bytes(range(256)) * 3
+        self.assertEqual(repr(data), expected(data))
+        data = b"it's " * 30
+        self.assertEqual(repr(data), 'b"' + data.decode() + '"')
+        data += b'"'
+        self.assertEqual(repr(data), "b'" + data.decode().replace("'", "\\'") + "'")
+
     @check_bytes_warnings
     def test_bytes_str(self):
         self.test_bytes_repr(str)
