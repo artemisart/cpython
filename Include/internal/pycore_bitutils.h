@@ -180,6 +180,112 @@ _Py_bit_length(unsigned long x)
 }
 
 
+/* Reverse the order of items (arrays of items of itemsize bytes):
+
+   - _Py_reverse_copy(dst, src, n, itemsize): dst[i] = src[n-1-i], the
+     buffers must not overlap
+   - _Py_reverse_inplace(p, n, itemsize)
+
+   The vector work is done on blocks of _PY_REVERSE_BLOCK items with a
+   constant trip count, using local copies, so that the compiler vectorizes
+   it whatever the profile data say about the typical length. The last items
+   are handled one by one. */
+
+#define _PY_REVERSE_BLOCK 16
+
+#define _PY_DEFINE_REVERSE(BITS, T) \
+    static inline void \
+    _Py_reverse_copy##BITS(void *dst, const void *src, Py_ssize_t n) \
+    { \
+        char *d = (char *)dst; \
+        const char *s = (const char *)src; \
+        Py_ssize_t i = 0; \
+        for (; n - i >= _PY_REVERSE_BLOCK; i += _PY_REVERSE_BLOCK) { \
+            T in[_PY_REVERSE_BLOCK], out[_PY_REVERSE_BLOCK]; \
+            memcpy(in, s + (n - i - _PY_REVERSE_BLOCK) * sizeof(T), \
+                   sizeof(in)); \
+            for (int j = 0; j < _PY_REVERSE_BLOCK; j++) { \
+                out[j] = in[_PY_REVERSE_BLOCK - 1 - j]; \
+            } \
+            memcpy(d + i * sizeof(T), out, sizeof(out)); \
+        } \
+        for (; i < n; i++) { \
+            memcpy(d + i * sizeof(T), s + (n - 1 - i) * sizeof(T), \
+                   sizeof(T)); \
+        } \
+    } \
+    \
+    static inline void \
+    _Py_reverse_inplace##BITS(void *p, Py_ssize_t n) \
+    { \
+        char *b = (char *)p; \
+        Py_ssize_t lo = 0, hi = n;  /* items [lo, hi) are not swapped yet */ \
+        for (; hi - lo >= 2 * _PY_REVERSE_BLOCK; \
+             lo += _PY_REVERSE_BLOCK, hi -= _PY_REVERSE_BLOCK) \
+        { \
+            T x[_PY_REVERSE_BLOCK], y[_PY_REVERSE_BLOCK]; \
+            memcpy(x, b + lo * sizeof(T), sizeof(x)); \
+            memcpy(y, b + (hi - _PY_REVERSE_BLOCK) * sizeof(T), sizeof(y)); \
+            for (int j = 0; j < _PY_REVERSE_BLOCK; j++) { \
+                T t = x[j]; \
+                x[j] = y[_PY_REVERSE_BLOCK - 1 - j]; \
+                y[_PY_REVERSE_BLOCK - 1 - j] = t; \
+            } \
+            memcpy(b + lo * sizeof(T), x, sizeof(x)); \
+            memcpy(b + (hi - _PY_REVERSE_BLOCK) * sizeof(T), y, sizeof(y)); \
+        } \
+        for (; hi - lo > 1; lo++, hi--) { \
+            T t; \
+            memcpy(&t, b + lo * sizeof(T), sizeof(T)); \
+            memcpy(b + lo * sizeof(T), b + (hi - 1) * sizeof(T), sizeof(T)); \
+            memcpy(b + (hi - 1) * sizeof(T), &t, sizeof(T)); \
+        } \
+    }
+
+_PY_DEFINE_REVERSE(8, uint8_t)
+_PY_DEFINE_REVERSE(16, uint16_t)
+_PY_DEFINE_REVERSE(32, uint32_t)
+_PY_DEFINE_REVERSE(64, uint64_t)
+#undef _PY_DEFINE_REVERSE
+
+static inline void
+_Py_reverse_copy(void *dst, const void *src, Py_ssize_t n, size_t itemsize)
+{
+    switch (itemsize) {
+    case 1: _Py_reverse_copy8(dst, src, n); break;
+    case 2: _Py_reverse_copy16(dst, src, n); break;
+    case 4: _Py_reverse_copy32(dst, src, n); break;
+    case 8: _Py_reverse_copy64(dst, src, n); break;
+    default:
+        for (Py_ssize_t i = 0; i < n; i++) {
+            memcpy((char *)dst + i * itemsize,
+                   (const char *)src + (n - 1 - i) * itemsize, itemsize);
+        }
+    }
+}
+
+static inline void
+_Py_reverse_inplace(void *p, Py_ssize_t n, size_t itemsize)
+{
+    switch (itemsize) {
+    case 1: _Py_reverse_inplace8(p, n); break;
+    case 2: _Py_reverse_inplace16(p, n); break;
+    case 4: _Py_reverse_inplace32(p, n); break;
+    case 8: _Py_reverse_inplace64(p, n); break;
+    default:
+        for (Py_ssize_t lo = 0, hi = n - 1; lo < hi; lo++, hi--) {
+            char *x = (char *)p + lo * itemsize;
+            char *y = (char *)p + hi * itemsize;
+            for (size_t k = 0; k < itemsize; k++) {
+                char t = x[k];
+                x[k] = y[k];
+                y[k] = t;
+            }
+        }
+    }
+}
+
+
 #ifdef __cplusplus
 }
 #endif

@@ -2,6 +2,7 @@
 
 #include "Python.h"
 #include "pycore_abstract.h"      // _PyIndex_Check()
+#include "pycore_bitutils.h"      // _Py_reverse_copy8()
 #include "pycore_bytes_methods.h"
 #include "pycore_bytesobject.h"
 #include "pycore_ceval.h"         // _PyEval_GetBuiltin()
@@ -587,6 +588,12 @@ bytearray_subscript_lock_held(PyObject *op, PyObject *index)
                 return NULL;
 
             result_buf = PyByteArray_AS_STRING(result);
+            if (step == -1) {
+                _Py_reverse_copy8(result_buf,
+                                  source_buf + start - slicelength + 1,
+                                  slicelength);
+                return result;
+            }
             for (cur = start, i = 0; i < slicelength;
                  cur += step, i++) {
                      result_buf[i] = source_buf[cur];

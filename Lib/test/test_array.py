@@ -911,6 +911,22 @@ class BaseTest:
                     self.assertEqual(list(a[start:stop:step]),
                                      list(a)[start:stop:step])
 
+    def test_reverse_blocks(self):
+        # Lengths around the block size of the reversing loops, with a
+        # different item at each position.
+        x, y = self.example[:2]
+        for n in (1, 2, 15, 16, 17, 31, 32, 33, 34, 48, 65):
+            for i in range(n):
+                items = [x] * n
+                items[i] = y
+                a = array.array(self.typecode, items)
+                for s in (slice(None, None, -1), slice(n - 2, 1, -1)):
+                    self.assertEqual(a[s],
+                                     array.array(self.typecode, items[s]))
+                a.reverse()
+                self.assertEqual(a,
+                                 array.array(self.typecode, items[::-1]))
+
     def test_setslice(self):
         a = array.array(self.typecode, self.example)
         a[:1] = a

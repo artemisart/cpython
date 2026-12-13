@@ -2,6 +2,7 @@
 
 #include "Python.h"
 #include "pycore_abstract.h"      // _PyIndex_Check()
+#include "pycore_bitutils.h"      // _Py_reverse_copy8()
 #include "pycore_bytes_methods.h" // _Py_bytes_startswith()
 #include "pycore_bytesobject.h"   // _PyBytes_Find(), _PyBytes_RepeatBuffer()
 #include "pycore_call.h"          // _PyObject_CallNoArgs()
@@ -1835,6 +1836,12 @@ bytes_subscript(PyObject *op, PyObject* item)
             }
 
             result_buf = PyBytes_AS_STRING(result);
+            if (step == -1) {
+                _Py_reverse_copy8(result_buf,
+                                  source_buf + start - slicelength + 1,
+                                  slicelength);
+                return result;
+            }
             for (cur = start, i = 0; i < slicelength;
                  cur += step, i++) {
                 result_buf[i] = source_buf[cur];
