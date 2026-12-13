@@ -426,6 +426,23 @@ def _tuple_str(obj_name, fields):
     return f'({",".join([f"{obj_name}.{f.name}" for f in fields])},)'
 
 
+def _factory_code(source):
+    global _factory_code
+    from functools import lru_cache
+    import marshal
+
+    @lru_cache(maxsize=16)
+    def serialise(source):
+        return marshal.dumps(compile(source, '<string>', 'exec'))
+
+    def _factory_code(source):
+        # Load fresh code objects so unrelated classes do not compete
+        # for the same specialization caches.
+        return marshal.loads(serialise(source))
+
+    return _factory_code(source)
+
+
 class _FuncBuilder:
     def __init__(self, globals):
         self.names = []
@@ -496,6 +513,8 @@ class _FuncBuilder:
 
         txt = f"def __create_fn__({local_vars}):\n{fns_src}\n return {return_names}"
         ns = {}
+        if len(txt) <= 4096:
+            txt = _factory_code(txt)
         exec(txt, self.globals, ns)
         fns = ns['__create_fn__'](**self.locals)
 
