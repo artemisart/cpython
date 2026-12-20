@@ -16098,12 +16098,17 @@
             long value = r->start;
             r->start = value + r->step;
             r->len--;
-            PyObject *res = PyLong_FromLong(value);
-            if (res == NULL) {
-                SET_CURRENT_CACHED_VALUES(0);
-                JUMP_TO_ERROR();
+            if (_PY_IS_SMALL_INT(value)) {
+                next = _PyLong_SmallIntStackRef(value);
             }
-            next = PyStackRef_FromPyObjectSteal(res);
+            else {
+                PyObject *res = _PyLong_FromLongNonSmall(value);
+                if (res == NULL) {
+                    SET_CURRENT_CACHED_VALUES(0);
+                    JUMP_TO_ERROR();
+                }
+                next = PyStackRef_FromPyObjectStealMortal(res);
+            }
             _tos_cache2 = next;
             _tos_cache1 = stack_pointer[-1];
             _tos_cache0 = iter;
@@ -16130,15 +16135,20 @@
             long value = r->start;
             r->start = value + r->step;
             r->len--;
-            PyObject *res = PyLong_FromLong(value);
-            if (res == NULL) {
-                stack_pointer[0] = _stack_item_0;
-                stack_pointer += 1;
-                ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
-                SET_CURRENT_CACHED_VALUES(0);
-                JUMP_TO_ERROR();
+            if (_PY_IS_SMALL_INT(value)) {
+                next = _PyLong_SmallIntStackRef(value);
             }
-            next = PyStackRef_FromPyObjectSteal(res);
+            else {
+                PyObject *res = _PyLong_FromLongNonSmall(value);
+                if (res == NULL) {
+                    stack_pointer[0] = _stack_item_0;
+                    stack_pointer += 1;
+                    ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
+                    SET_CURRENT_CACHED_VALUES(0);
+                    JUMP_TO_ERROR();
+                }
+                next = PyStackRef_FromPyObjectStealMortal(res);
+            }
             _tos_cache2 = next;
             _tos_cache1 = _stack_item_0;
             _tos_cache0 = iter;
@@ -16166,16 +16176,21 @@
             long value = r->start;
             r->start = value + r->step;
             r->len--;
-            PyObject *res = PyLong_FromLong(value);
-            if (res == NULL) {
-                stack_pointer[0] = iter;
-                stack_pointer[1] = _stack_item_1;
-                stack_pointer += 2;
-                ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
-                SET_CURRENT_CACHED_VALUES(0);
-                JUMP_TO_ERROR();
+            if (_PY_IS_SMALL_INT(value)) {
+                next = _PyLong_SmallIntStackRef(value);
             }
-            next = PyStackRef_FromPyObjectSteal(res);
+            else {
+                PyObject *res = _PyLong_FromLongNonSmall(value);
+                if (res == NULL) {
+                    stack_pointer[0] = iter;
+                    stack_pointer[1] = _stack_item_1;
+                    stack_pointer += 2;
+                    ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
+                    SET_CURRENT_CACHED_VALUES(0);
+                    JUMP_TO_ERROR();
+                }
+                next = PyStackRef_FromPyObjectStealMortal(res);
+            }
             _tos_cache2 = next;
             _tos_cache1 = _stack_item_1;
             _tos_cache0 = iter;

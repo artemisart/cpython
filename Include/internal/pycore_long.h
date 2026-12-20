@@ -9,7 +9,10 @@ extern "C" {
 #endif
 
 #include "pycore_bytesobject.h"   // _PyBytesWriter
+#include "pycore_freelist.h"      // _Py_FREELIST_POP()
+#include "pycore_object.h"        // _PyObject_Init()
 #include "pycore_runtime.h"       // _Py_SINGLETON()
+#include "pycore_stackref.h"      // _PyStackRef
 
 /*
  * Default int base conversion size limitation: Denial of Service prevention.
@@ -92,6 +95,8 @@ static inline PyObject* _PyLong_FromUnsignedChar(unsigned char i)
 PyAPI_DATA(double) _PyLong_Frexp(PyLongObject *a, int64_t *e);
 
 extern PyObject* _PyLong_FromBytes(const char *, Py_ssize_t, int);
+// Export for '_testinternalcapi' shared extension.
+PyAPI_FUNC(PyObject*) _PyLong_FromLarge(stwodigits);
 
 // _PyLong_DivmodNear.  Given integers a and b, compute the nearest
 // integer q to the exact quotient a / b, rounding to the nearest even integer
@@ -344,6 +349,65 @@ static inline int
 _PyLong_CheckExactAndCompact(PyObject *op)
 {
     return PyLong_CheckExact(op) && _PyLong_IsCompact((const PyLongObject *)op);
+}
+
+static inline int
+_PyLong_IsMediumInt(stwodigits x)
+{
+    /* Take care that we are comparing unsigned values. */
+    twodigits x_plus_mask = ((twodigits)x) + PyLong_MASK;
+    return x_plus_mask < ((twodigits)PyLong_MASK) + PyLong_BASE;
+}
+
+static inline PyObject *
+_PyLong_FromMedium(sdigit x)
+{
+    assert(!_PY_IS_SMALL_INT(x));
+    assert(_PyLong_IsMediumInt(x));
+
+    PyLongObject *v = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints);
+    if (v == NULL) {
+        v = PyObject_Malloc(sizeof(PyLongObject));
+        if (v == NULL) {
+            PyErr_NoMemory();
+            return NULL;
+        }
+        _PyObject_Init((PyObject*)v, &PyLong_Type);
+        _PyLong_InitTag(v);
+    }
+    digit abs_x = x < 0 ? -x : x;
+    _PyLong_SetSignAndDigitCount(v, x < 0 ? -1 : 1, 1);
+    v->long_value.ob_digit[0] = abs_x;
+    return (PyObject*)v;
+}
+
+// Equivalent to PyLong_FromLong(), but inlined for medium and large values.
+static inline PyObject *
+_PyLong_FromLongNonSmall(long ival)
+{
+    if (_PyLong_IsMediumInt(ival)) {
+        return _PyLong_FromMedium((sdigit)ival);
+    }
+    return _PyLong_FromLarge(ival);
+}
+
+// Equivalent to PyLong_FromLong(), but inlined for small and medium values.
+static inline PyObject *
+_PyLong_FromLongFast(long ival)
+{
+    if (_PY_IS_SMALL_INT(ival)) {
+        return (PyObject *)&_PyLong_SMALL_INTS[_PY_NSMALLNEGINTS + ival];
+    }
+    return _PyLong_FromLongNonSmall(ival);
+}
+
+// Return a borrowed stack reference to a cached small int.
+static inline _PyStackRef
+_PyLong_SmallIntStackRef(long ival)
+{
+    assert(_PY_IS_SMALL_INT(ival));
+    PyObject *res = (PyObject *)&_PyLong_SMALL_INTS[_PY_NSMALLNEGINTS + ival];
+    return PyStackRef_FromPyObjectBorrow(res);
 }
 
 #ifdef __cplusplus

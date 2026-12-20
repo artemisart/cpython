@@ -860,7 +860,7 @@ rangeiter_next(PyObject *op)
         long result = r->start;
         r->start = result + r->step;
         r->len--;
-        ret = PyLong_FromLong(result);
+        ret = _PyLong_FromLongFast(result);
     }
     Py_END_CRITICAL_SECTION();
     return ret;

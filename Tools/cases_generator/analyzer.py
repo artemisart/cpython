@@ -543,6 +543,8 @@ NON_ESCAPING_FUNCTIONS = (
     "PyLong_AsLong",
     "PyLong_FromLong",
     "PyLong_FromSsize_t",
+    "_PyLong_FromLongNonSmall",
+    "_PyLong_SmallIntStackRef",
     "PySlice_New",
     "PyStackRef_AsPyObjectBorrow",
     "PyStackRef_AsPyObjectNew",

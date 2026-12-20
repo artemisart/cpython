@@ -4079,9 +4079,14 @@ dummy_func(
             long value = r->start;
             r->start = value + r->step;
             r->len--;
-            PyObject *res = PyLong_FromLong(value);
-            ERROR_IF(res == NULL);
-            next = PyStackRef_FromPyObjectSteal(res);
+            if (_PY_IS_SMALL_INT(value)) {
+                next = _PyLong_SmallIntStackRef(value);
+            }
+            else {
+                PyObject *res = _PyLong_FromLongNonSmall(value);
+                ERROR_IF(res == NULL);
+                next = PyStackRef_FromPyObjectStealMortal(res);
+            }
         }
 
         macro(FOR_ITER_RANGE) =

@@ -50,14 +50,6 @@ _Py_DECREF_INT(PyLongObject *op)
     _Py_DECREF_SPECIALIZED((PyObject *)op, _PyLong_ExactDealloc);
 }
 
-static inline int
-is_medium_int(stwodigits x)
-{
-    /* Take care that we are comparing unsigned values. */
-    twodigits x_plus_mask = ((twodigits)x) + PyLong_MASK;
-    return x_plus_mask < ((twodigits)PyLong_MASK) + PyLong_BASE;
-}
-
 static PyObject *
 get_small_int(sdigit ival)
 {
@@ -248,34 +240,12 @@ _PyLong_Copy(PyLongObject *src)
     return (PyObject *)result;
 }
 
-static PyObject *
-_PyLong_FromMedium(sdigit x)
-{
-    assert(!IS_SMALL_INT(x));
-    assert(is_medium_int(x));
-
-    PyLongObject *v = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints);
-    if (v == NULL) {
-        v = PyObject_Malloc(sizeof(PyLongObject));
-        if (v == NULL) {
-            PyErr_NoMemory();
-            return NULL;
-        }
-        _PyObject_Init((PyObject*)v, &PyLong_Type);
-        _PyLong_InitTag(v);
-    }
-    digit abs_x = x < 0 ? -x : x;
-    _PyLong_SetSignAndDigitCount(v, x<0?-1:1, 1);
-    v->long_value.ob_digit[0] = abs_x;
-    return (PyObject*)v;
-}
-
-static PyObject *
+PyObject *
 _PyLong_FromLarge(stwodigits ival)
 {
     twodigits abs_ival;
     int sign;
-    assert(!is_medium_int(ival));
+    assert(!_PyLong_IsMediumInt(ival));
 
     if (ival < 0) {
         /* negate: can't write this as abs_ival = -ival since that
@@ -317,7 +287,7 @@ _PyLong_FromSTwoDigits(stwodigits x)
         return (PyLongObject*)get_small_int((sdigit)x);
     }
     assert(x != 0);
-    if (is_medium_int(x)) {
+    if (_PyLong_IsMediumInt(x)) {
         return (PyLongObject*)_PyLong_FromMedium((sdigit)x);
     }
     return (PyLongObject*)_PyLong_FromLarge(x);
@@ -332,7 +302,7 @@ medium_from_stwodigits(stwodigits x)
         return PyStackRef_FromPyObjectBorrow(get_small_int((sdigit)x));
     }
     assert(x != 0);
-    if(!is_medium_int(x)) {
+    if(!_PyLong_IsMediumInt(x)) {
         return PyStackRef_NULL;
     }
     PyLongObject *v = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints);
