@@ -34,6 +34,9 @@ typedef struct {
     int flags; /* flags used when compiling pattern source */
     PyObject *weakreflist; /* List of weak references */
     int isbytes; /* pattern type (1 - bytes, 0 - string, -1 - None) */
+    /* Bitmap of characters accepted by the SRE_INFO_CHARSET prefix. */
+    uint64_t charset_table[4];
+    int charset_table_valid;
 #ifdef Py_DEBUG
     /* for simulation of user interruption */
     int fail_after_count;
@@ -93,6 +96,7 @@ typedef struct {
     int match_all;
     int must_advance;
     int debug;
+    const uint64_t *charset_table;
     /* marks */
     int lastmark;
     int lastindex;

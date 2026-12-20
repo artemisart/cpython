@@ -14,6 +14,7 @@ module instead.
 #endif
 
 #include "Python.h"
+#include "pycore_list.h"          // _PyList_AppendTakeRef()
 #include "pycore_pyatomic_ft_wrappers.h"
 
 #include <stddef.h>               // offsetof()
@@ -843,6 +844,45 @@ parse_grow_buff(ReaderObj *self)
 }
 
 static int
+parse_add_chars(ReaderObj *self, _csvstate *module_state,
+                int kind, const void *data,
+                Py_ssize_t start, Py_ssize_t length)
+{
+    Py_ssize_t field_limit = FT_ATOMIC_LOAD_SSIZE_RELAXED(module_state->field_limit);
+    if (self->field_len >= field_limit ||
+        length > field_limit - self->field_len)
+    {
+        PyErr_Format(module_state->error_obj,
+                     "field larger than field limit (%zd)",
+                     field_limit);
+        return -1;
+    }
+    Py_ssize_t needed = self->field_len + length;
+    while (needed > self->field_size) {
+        if (!parse_grow_buff(self))
+            return -1;
+    }
+    Py_UCS4 *out = self->field + self->field_len;
+    if (kind == PyUnicode_4BYTE_KIND) {
+        memcpy(out, (const Py_UCS4 *)data + start, length * sizeof(Py_UCS4));
+    }
+    else if (kind == PyUnicode_2BYTE_KIND) {
+        const Py_UCS2 *in = (const Py_UCS2 *)data + start;
+        for (Py_ssize_t i = 0; i < length; i++) {
+            out[i] = in[i];
+        }
+    }
+    else {
+        const Py_UCS1 *in = (const Py_UCS1 *)data + start;
+        for (Py_ssize_t i = 0; i < length; i++) {
+            out[i] = in[i];
+        }
+    }
+    self->field_len = needed;
+    return 0;
+}
+
+static int
 parse_add_char(ReaderObj *self, _csvstate *module_state, Py_UCS4 c)
 {
     Py_ssize_t field_limit = FT_ATOMIC_LOAD_SSIZE_RELAXED(module_state->field_limit);
@@ -1041,6 +1081,74 @@ parse_process_char(ReaderObj *self, _csvstate *module_state, Py_UCS4 c)
     return 0;
 }
 
+/*
+ * Parse a simple single-line record of unquoted fields directly from the
+ * input string, avoiding the UCS4 conversion buffer and per-character state
+ * machine.  Returns 1 if the line was consumed, 0 to fall back to the general
+ * parser, or -1 on error.
+ */
+static int
+parse_simple_line(ReaderObj *self, _csvstate *module_state,
+                  PyObject *lineobj, int kind, const void *data,
+                  Py_ssize_t linelen)
+{
+    DialectObj *dialect = self->dialect;
+    if (self->state != START_RECORD || self->field_len != 0 ||
+        dialect->skipinitialspace || self->converter != NULL ||
+        (dialect->quoting != QUOTE_MINIMAL &&
+         dialect->quoting != QUOTE_ALL &&
+         dialect->quoting != QUOTE_NONE))
+    {
+        return 0;
+    }
+
+    Py_ssize_t end = linelen;
+    while (end > 0) {
+        Py_UCS4 c = PyUnicode_READ(kind, data, end - 1);
+        if (c != '\n' && c != '\r')
+            break;
+        end--;
+    }
+
+    Py_UCS4 delimiter = dialect->delimiter;
+    Py_UCS4 quotechar = dialect->quotechar;
+    Py_UCS4 escapechar = dialect->escapechar;
+    bool check_quote = dialect->quoting != QUOTE_NONE;
+    for (Py_ssize_t i = 0; i < end; i++) {
+        Py_UCS4 c = PyUnicode_READ(kind, data, i);
+        if (c == '\n' || c == '\r' || c == escapechar ||
+            (check_quote && c == quotechar))
+        {
+            return 0;
+        }
+    }
+
+    if (end == 0)
+        return 1;
+
+    Py_ssize_t field_limit =
+        FT_ATOMIC_LOAD_SSIZE_RELAXED(module_state->field_limit);
+    Py_ssize_t start = 0;
+    for (Py_ssize_t i = 0; i <= end; i++) {
+        if (i < end && PyUnicode_READ(kind, data, i) != delimiter)
+            continue;
+        Py_ssize_t length = i - start;
+        if (length != 0 && length > field_limit) {
+            PyErr_Format(module_state->error_obj,
+                         "field larger than field limit (%zd)",
+                         field_limit);
+            return -1;
+        }
+        PyObject *field = PyUnicode_Substring(lineobj, start, i);
+        if (field == NULL)
+            return -1;
+        if (_PyList_AppendTakeRef((PyListObject *)self->fields, field) < 0)
+            return -1;
+        start = i + 1;
+    }
+    return 1;
+}
+
 static int
 parse_reset(ReaderObj *self)
 {
@@ -1112,7 +1220,63 @@ Reader_iternext_impl(ReaderObj *self)
         data = PyUnicode_DATA(lineobj);
         pos = 0;
         linelen = PyUnicode_GET_LENGTH(lineobj);
-        while (linelen--) {
+        int simple = parse_simple_line(self, module_state, lineobj, kind,
+                                       data, linelen);
+        if (simple < 0) {
+            Py_DECREF(lineobj);
+            goto err;
+        }
+        if (simple > 0) {
+            Py_DECREF(lineobj);
+            break;
+        }
+        while (pos < linelen) {
+            if (self->state == IN_FIELD) {
+                DialectObj *d = self->dialect;
+                Py_ssize_t start = pos;
+                while (pos < linelen) {
+                    c = PyUnicode_READ(kind, data, pos);
+                    if (c == d->delimiter || c == d->escapechar ||
+                        c == '\n' || c == '\r')
+                    {
+                        break;
+                    }
+                    pos++;
+                }
+                if (pos > start &&
+                    parse_add_chars(self, module_state, kind, data,
+                                    start, pos - start) < 0)
+                {
+                    Py_DECREF(lineobj);
+                    goto err;
+                }
+                if (pos == linelen) {
+                    break;
+                }
+            }
+            else if (self->state == IN_QUOTED_FIELD) {
+                DialectObj *d = self->dialect;
+                Py_ssize_t start = pos;
+                while (pos < linelen) {
+                    c = PyUnicode_READ(kind, data, pos);
+                    if (c == d->escapechar ||
+                        (c == d->quotechar && d->quoting != QUOTE_NONE))
+                    {
+                        break;
+                    }
+                    pos++;
+                }
+                if (pos > start &&
+                    parse_add_chars(self, module_state, kind, data,
+                                    start, pos - start) < 0)
+                {
+                    Py_DECREF(lineobj);
+                    goto err;
+                }
+                if (pos == linelen) {
+                    break;
+                }
+            }
             c = PyUnicode_READ(kind, data, pos);
             if (parse_process_char(self, module_state, c) < 0) {
                 Py_DECREF(lineobj);
@@ -1404,6 +1568,28 @@ join_check_rec_size(WriterObj *self, Py_ssize_t rec_len)
 }
 
 static int
+join_field_is_simple(DialectObj *dialect, int field_kind,
+                     const void *field_data, Py_ssize_t field_len)
+{
+    if (field_kind == PyUnicode_1BYTE_KIND && !dialect->nonascii_special) {
+        const Py_UCS1 *data = (const Py_UCS1 *)field_data;
+        const uint64_t *special = dialect->special_chars;
+        for (Py_ssize_t i = 0; i < field_len; i++) {
+            Py_UCS1 c = data[i];
+            if (c < 128 && ((special[c >> 6] >> (c & 63)) & 1))
+                return 0;
+        }
+        return 1;
+    }
+    for (Py_ssize_t i = 0; i < field_len; i++) {
+        Py_UCS4 c = PyUnicode_READ(field_kind, field_data, i);
+        if (dialect_is_special_char(dialect, c))
+            return 0;
+    }
+    return 1;
+}
+
+static int
 join_append(WriterObj *self, PyObject *field, int quoted)
 {
     DialectObj *dialect = self->dialect;
@@ -1429,6 +1615,44 @@ join_append(WriterObj *self, PyObject *field, int quoted)
             return 0;
         }
         quoted = 1;
+    }
+    if (field != NULL && field_len > 0 &&
+        join_field_is_simple(dialect, field_kind, field_data, field_len))
+    {
+        Py_ssize_t extra = (self->num_fields > 0 ? 1 : 0) + (quoted ? 2 : 0);
+        if (field_len > PY_SSIZE_T_MAX - extra ||
+            self->rec_len > PY_SSIZE_T_MAX - (field_len + extra))
+        {
+            PyErr_NoMemory();
+            return 0;
+        }
+        rec_len = self->rec_len + field_len + extra;
+        if (!join_check_rec_size(self, rec_len))
+            return 0;
+        Py_UCS4 *out = self->rec + self->rec_len;
+        if (self->num_fields > 0)
+            *out++ = dialect->delimiter;
+        if (quoted)
+            *out++ = dialect->quotechar;
+        if (field_kind == PyUnicode_1BYTE_KIND) {
+            const Py_UCS1 *src = (const Py_UCS1 *)field_data;
+            for (Py_ssize_t i = 0; i < field_len; i++)
+                out[i] = src[i];
+        }
+        else if (field_kind == PyUnicode_2BYTE_KIND) {
+            const Py_UCS2 *src = (const Py_UCS2 *)field_data;
+            for (Py_ssize_t i = 0; i < field_len; i++)
+                out[i] = src[i];
+        }
+        else {
+            memcpy(out, field_data, field_len * sizeof(Py_UCS4));
+        }
+        out += field_len;
+        if (quoted)
+            *out++ = dialect->quotechar;
+        self->rec_len = rec_len;
+        self->num_fields++;
+        return 1;
     }
     rec_len = join_append_data(self, field_kind, field_data, field_len,
                                &quoted, 0);

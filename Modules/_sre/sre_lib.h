@@ -175,6 +175,36 @@ SRE(charset)(SRE_STATE* state, const SRE_CODE* set, SRE_CODE ch)
     }
 }
 
+/* Fast path for the common one-operation character sets, falling back
+   to the general charset walk for composite or negated sets. */
+LOCAL(int)
+SRE(charset_quick)(SRE_STATE* state, const SRE_CODE* set, SRE_CODE ch)
+{
+    switch (set[0]) {
+    case SRE_OP_LITERAL:
+        if (set[2] == SRE_OP_FAILURE)
+            return ch == set[1];
+        break;
+    case SRE_OP_CATEGORY:
+        if (set[2] == SRE_OP_FAILURE)
+            return sre_category(set[1], (int) ch);
+        break;
+    case SRE_OP_CHARSET:
+        if (set[1 + 256 / SRE_CODE_BITS] == SRE_OP_FAILURE)
+            return (ch < 256 &&
+                    (set[1 + ch / SRE_CODE_BITS] &
+                     (1u << (ch & (SRE_CODE_BITS - 1)))));
+        break;
+    case SRE_OP_RANGE:
+        if (set[3] == SRE_OP_FAILURE)
+            return set[1] <= ch && ch <= set[2];
+        break;
+    default:
+        break;
+    }
+    return SRE(charset)(state, set, ch);
+}
+
 /* Like SRE(charset), but matches both locale cases of ch against every set
    member.  Testing the whole set once per case would complement it before
    closing it under case instead of after, so that [^bc] matched b'B'.
@@ -261,18 +291,53 @@ SRE(count)(SRE_STATE* state, const SRE_CODE* pattern, Py_ssize_t maxcount)
 
     switch (pattern[0]) {
 
-    case SRE_OP_IN:
+    case SRE_OP_IN: {
         /* repeated set */
+        const SRE_CODE *set = pattern + 2;
         TRACE(("|%p|%p|COUNT IN\n", pattern, ptr));
-        while (ptr < end && SRE(charset)(state, pattern + 2, *ptr))
-            ptr++;
+        if (set[0] == SRE_OP_CHARSET &&
+            set[1 + 256 / SRE_CODE_BITS] == SRE_OP_FAILURE)
+        {
+            const SRE_CODE *bitmap = set + 1;
+            while (ptr < end) {
+                SRE_CODE ch = (SRE_CODE)*ptr;
+                if (ch >= 256 ||
+                    !(bitmap[ch / SRE_CODE_BITS] &
+                      (1u << (ch & (SRE_CODE_BITS - 1)))))
+                    break;
+                ptr++;
+            }
+        }
+        else if (set[0] == SRE_OP_RANGE && set[3] == SRE_OP_FAILURE) {
+            SRE_CODE lo = set[1], hi = set[2];
+            while (ptr < end) {
+                SRE_CODE ch = (SRE_CODE)*ptr;
+                if (ch < lo || ch > hi)
+                    break;
+                ptr++;
+            }
+        }
+        else {
+            while (ptr < end &&
+                   SRE(charset_quick)(state, set, (SRE_CODE)*ptr))
+                ptr++;
+        }
         break;
+    }
 
     case SRE_OP_ANY:
         /* repeated dot wildcard. */
         TRACE(("|%p|%p|COUNT ANY\n", pattern, ptr));
+#if SIZEOF_SRE_CHAR == 1
+        {
+            const SRE_CHAR *found =
+                (const SRE_CHAR *)memchr(ptr, '\n', end - ptr);
+            ptr = found ? found : end;
+        }
+#else
         while (ptr < end && !SRE_IS_LINEBREAK(*ptr))
             ptr++;
+#endif
         break;
 
     case SRE_OP_ANY_ALL:
@@ -325,13 +390,24 @@ SRE(count)(SRE_STATE* state, const SRE_CODE* pattern, Py_ssize_t maxcount)
         chr = pattern[1];
         TRACE(("|%p|%p|COUNT NOT_LITERAL %d\n", pattern, ptr, chr));
         c = (SRE_CHAR) chr;
-#if SIZEOF_SRE_CHAR < 4
+#if SIZEOF_SRE_CHAR == 1
+        if ((SRE_CODE) c != chr)
+            ptr = end; /* literal can't match: doesn't fit in char width */
+        else {
+            const SRE_CHAR *found =
+                (const SRE_CHAR *)memchr(ptr, (unsigned char)c, end - ptr);
+            ptr = found ? found : end;
+        }
+#elif SIZEOF_SRE_CHAR < 4
         if ((SRE_CODE) c != chr)
             ptr = end; /* literal can't match: doesn't fit in char width */
         else
-#endif
+            while (ptr < end && *ptr != c)
+                ptr++;
+#else
         while (ptr < end && *ptr != c)
             ptr++;
+#endif
         break;
 
     case SRE_OP_NOT_LITERAL_IGNORE:
@@ -809,7 +885,7 @@ dispatch:
             /* <IN> <skip> <set> */
             TRACE(("|%p|%p|IN\n", pattern, ptr));
             if (ptr >= end ||
-                !SRE(charset)(state, pattern + 1, *ptr))
+                !SRE(charset_quick)(state, pattern + 1, (SRE_CODE)*ptr))
                 RETURN_FAILURE;
             pattern += pattern[0];
             ptr++;
@@ -878,8 +954,8 @@ dispatch:
         TARGET(SRE_OP_IN_IGNORE):
             TRACE(("|%p|%p|IN_IGNORE\n", pattern, ptr));
             if (ptr >= end
-                || !SRE(charset)(state, pattern+1,
-                                 (SRE_CODE)sre_lower_ascii(*ptr)))
+                || !SRE(charset_quick)(state, pattern+1,
+                                       (SRE_CODE)sre_lower_ascii(*ptr)))
                 RETURN_FAILURE;
             pattern += pattern[0];
             ptr++;
@@ -888,8 +964,8 @@ dispatch:
         TARGET(SRE_OP_IN_UNI_IGNORE):
             TRACE(("|%p|%p|IN_UNI_IGNORE\n", pattern, ptr));
             if (ptr >= end
-                || !SRE(charset)(state, pattern+1,
-                                 (SRE_CODE)sre_lower_unicode(*ptr)))
+                || !SRE(charset_quick)(state, pattern+1,
+                                       (SRE_CODE)sre_lower_unicode(*ptr)))
                 RETURN_FAILURE;
             pattern += pattern[0];
             ptr++;
@@ -927,8 +1003,8 @@ dispatch:
                     continue;
                 if (pattern[1] == SRE_OP_IN &&
                     (ptr >= end ||
-                     !SRE(charset)(state, pattern + 3,
-                                   (SRE_CODE) *ptr)))
+                     !SRE(charset_quick)(state, pattern + 3,
+                                         (SRE_CODE) *ptr)))
                     continue;
                 state->ptr = ptr;
                 DO_JUMP(JUMP_BRANCH, jump_branch, pattern+1);
@@ -1814,10 +1890,18 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
         end = (SRE_CHAR *)state->end;
         state->must_advance = 0;
         while (ptr < end) {
+#if SIZEOF_SRE_CHAR == 1
+            SRE_CHAR *found = (SRE_CHAR *)memchr(ptr, (unsigned char)c,
+                                                 end - ptr);
+            if (found == NULL)
+                return 0;
+            ptr = found;
+#else
             while (*ptr != c) {
                 if (++ptr >= end)
                     return 0;
             }
+#endif
             TRACE(("|%p|%p|SEARCH LITERAL\n", pattern, ptr));
             state->start = ptr;
             state->ptr = ptr + prefix_skip;
@@ -1846,11 +1930,22 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
                 return 0; /* literal can't match: doesn't fit in char width */
 #endif
         while (ptr < end) {
+#if SIZEOF_SRE_CHAR == 1
+            if (*ptr != (SRE_CHAR)prefix[0]) {
+                SRE_CHAR *found = (SRE_CHAR *)memchr(
+                    ptr, (unsigned char)prefix[0], end - ptr);
+                if (found == NULL)
+                    return 0;
+                ptr = found;
+            }
+            ptr++;
+#else
             SRE_CHAR c = (SRE_CHAR) prefix[0];
             while (*ptr++ != c) {
                 if (ptr >= end)
                     return 0;
             }
+#endif
             if (ptr >= end)
                 return 0;
 
@@ -1887,9 +1982,19 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
         /* pattern starts with a character from a known set */
         end = (SRE_CHAR *)state->end;
         state->must_advance = 0;
+        const uint64_t *table = state->charset_table;
         for (;;) {
-            while (ptr < end && !SRE(charset)(state, charset, *ptr))
+            while (ptr < end) {
+                SRE_CODE ch = *ptr;
+                if (ch < 256 && table != NULL) {
+                    if ((table[ch >> 6] >> (ch & 63)) & 1)
+                        break;
+                }
+                else if (SRE(charset)(state, charset, ch)) {
+                    break;
+                }
                 ptr++;
+            }
             if (ptr >= end)
                 return 0;
             TRACE(("|%p|%p|SEARCH CHARSET\n", pattern, ptr));

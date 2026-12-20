@@ -1,6 +1,7 @@
 #include "Python.h"
 #include <stddef.h>               // offsetof()
 #include "pycore_critical_section.h"  // _Py_CRITICAL_SECTION_ASSERT_OBJECT_LOCKED()
+#include "pycore_list.h"          // _PyList_AppendTakeRef()
 #include "pycore_object.h"
 #include "pycore_unicodeobject.h" // _PyUnicode_ResizeCompact()
 #include "_iomodule.h"
@@ -453,6 +454,121 @@ _io_StringIO_readline_impl(stringio *self, Py_ssize_t size)
     ENSURE_REALIZED(self);
 
     return _stringio_readline(self, size);
+}
+
+static PyObject *
+stringio_readlines_subclass(stringio *self, Py_ssize_t hint)
+{
+    PyObject *result = PyList_New(0);
+    if (result == NULL)
+        return NULL;
+    PyObject *it = PyObject_GetIter((PyObject *)self);
+    if (it == NULL) {
+        Py_DECREF(result);
+        return NULL;
+    }
+    Py_ssize_t length = 0;
+    for (;;) {
+        PyObject *line = PyIter_Next(it);
+        if (line == NULL) {
+            if (PyErr_Occurred()) {
+                Py_DECREF(it);
+                Py_DECREF(result);
+                return NULL;
+            }
+            break;
+        }
+        if (PyList_Append(result, line) < 0) {
+            Py_DECREF(line);
+            Py_DECREF(it);
+            Py_DECREF(result);
+            return NULL;
+        }
+        if (hint > 0) {
+            Py_ssize_t line_length = PyObject_Size(line);
+            if (line_length < 0) {
+                Py_DECREF(line);
+                Py_DECREF(it);
+                Py_DECREF(result);
+                return NULL;
+            }
+            if (line_length > hint - length) {
+                Py_DECREF(line);
+                break;
+            }
+            length += line_length;
+        }
+        Py_DECREF(line);
+    }
+    Py_DECREF(it);
+    return result;
+}
+
+/*[clinic input]
+@critical_section
+_io.StringIO.readlines
+    hint: Py_ssize_t(accept={int, NoneType}) = -1
+    /
+
+Return a list of lines from the stream.
+
+hint can be specified to control the number of lines read: no more
+lines will be read if the total size (in characters) of all lines
+so far exceeds hint.
+[clinic start generated code]*/
+
+static PyObject *
+_io_StringIO_readlines_impl(stringio *self, Py_ssize_t hint)
+/*[clinic end generated code: output=afaf28bd91180599 input=cf99332dcad34b08]*/
+{
+    CHECK_INITIALIZED(self);
+    CHECK_CLOSED(self);
+    ENSURE_REALIZED(self);
+
+    if (!Py_IS_TYPE(self, self->module_state->PyStringIO_Type)) {
+        return stringio_readlines_subclass(self, hint);
+    }
+
+    PyObject *result = PyList_New(0);
+    if (result == NULL)
+        return NULL;
+    if (self->pos >= self->string_size)
+        return result;
+
+    Py_ssize_t pos = self->pos;
+    Py_UCS4 old_char = self->buf[self->string_size];
+    self->buf[self->string_size] = '\0';
+    Py_ssize_t total = 0;
+    while (pos < self->string_size) {
+        Py_ssize_t len, consumed;
+        Py_UCS4 *start = self->buf + pos;
+        len = _PyIO_find_line_ending(
+            self->readtranslate, self->readuniversal, self->readnl,
+            PyUnicode_4BYTE_KIND, (char *)start,
+            (char *)(self->buf + self->string_size), &consumed);
+        if (len < 0)
+            len = self->string_size - pos;
+        PyObject *line = PyUnicode_FromKindAndData(
+            PyUnicode_4BYTE_KIND, start, len);
+        if (line == NULL)
+            goto error;
+        if (_PyList_AppendTakeRef((PyListObject *)result, line) < 0)
+            goto error;
+        pos += len;
+        self->pos = pos;
+        if (hint > 0) {
+            total += len;
+            if (total > hint)
+                break;
+        }
+    }
+    self->buf[self->string_size] = old_char;
+    return result;
+
+error:
+    self->buf[self->string_size] = old_char;
+    Py_DECREF(result);
+    return NULL;
 }
 
 /*[clinic input]
@@ -1115,6 +1231,7 @@ static struct PyMethodDef stringio_methods[] = {
     _IO_STRINGIO_GETVALUE_METHODDEF
     _IO_STRINGIO_READ_METHODDEF
     _IO_STRINGIO_READLINE_METHODDEF
+    _IO_STRINGIO_READLINES_METHODDEF
     _IO_STRINGIO_TELL_METHODDEF
     _IO_STRINGIO_TRUNCATE_METHODDEF
     _IO_STRINGIO_SEEK_METHODDEF

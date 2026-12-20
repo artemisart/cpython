@@ -8656,6 +8656,26 @@ done:
 
 /* --- Character Mapping Codec -------------------------------------------- */
 
+/* Whether the first 128 entries of a string decoding table are the identity.
+   Almost all 8-bit codecs have this property, unlike EBCDIC codecs. */
+static int
+charmap_decode_ascii_identity(PyObject *mapping)
+{
+    if (!PyUnicode_CheckExact(mapping) ||
+        PyUnicode_GET_LENGTH(mapping) < 128)
+    {
+        return 0;
+    }
+    int kind = PyUnicode_KIND(mapping);
+    const void *data = PyUnicode_DATA(mapping);
+    for (Py_UCS4 ch = 0; ch < 128; ch++) {
+        if (PyUnicode_READ(kind, data, ch) != ch) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int
 charmap_decode_string(const char *s,
                       Py_ssize_t size,
@@ -8679,7 +8699,10 @@ charmap_decode_string(const char *s,
 
     e = s + size;
 
-    if (mapkind == PyUnicode_1BYTE_KIND && maplen >= 256) {
+    int ascii_identity = size >= 64 &&
+                         charmap_decode_ascii_identity(mapping);
+
+    if (!ascii_identity && mapkind == PyUnicode_1BYTE_KIND && maplen >= 256) {
         /* fast-path for cp037, cp500 and iso8859_1 encodings. iso8859_1
          * is disabled in encoding aliases, latin1 is preferred because
          * its implementation is faster. */
@@ -8705,7 +8728,36 @@ charmap_decode_string(const char *s,
     }
 
     while (s < e) {
-        if (mapkind == PyUnicode_2BYTE_KIND && maplen >= 256) {
+        if (ascii_identity) {
+            Py_ssize_t run = find_first_nonascii((const unsigned char *)s,
+                                                 (const unsigned char *)e);
+            if (run > 0) {
+                if (_PyUnicodeWriter_Prepare(writer, run, 127) < 0) {
+                    goto onError;
+                }
+                if (writer->kind == PyUnicode_1BYTE_KIND) {
+                    memcpy((Py_UCS1 *)writer->data + writer->pos, s, run);
+                }
+                else if (writer->kind == PyUnicode_2BYTE_KIND) {
+                    Py_UCS2 *out = (Py_UCS2 *)writer->data + writer->pos;
+                    for (Py_ssize_t i = 0; i < run; i++) {
+                        out[i] = (unsigned char)s[i];
+                    }
+                }
+                else {
+                    Py_UCS4 *out = (Py_UCS4 *)writer->data + writer->pos;
+                    for (Py_ssize_t i = 0; i < run; i++) {
+                        out[i] = (unsigned char)s[i];
+                    }
+                }
+                writer->pos += run;
+                s += run;
+                if (s >= e) {
+                    break;
+                }
+            }
+        }
+        if (!ascii_identity && mapkind == PyUnicode_2BYTE_KIND && maplen >= 256) {
             int outkind = writer->kind;
             const Py_UCS2 *mapdata_ucs2 = (const Py_UCS2 *)mapdata;
             if (outkind == PyUnicode_1BYTE_KIND) {
@@ -8890,6 +8942,13 @@ PyUnicode_DecodeCharmap(const char *s,
 
     if (size == 0)
         _Py_RETURN_UNICODE_EMPTY();
+    if (size >= 64 && PyUnicode_CheckExact(mapping) &&
+        find_first_nonascii((const unsigned char *)s,
+                            (const unsigned char *)(s + size)) == size &&
+        charmap_decode_ascii_identity(mapping))
+    {
+        return _PyUnicode_FromASCII(s, size);
+    }
     _PyUnicodeWriter_Init(&writer);
     writer.min_length = size;
     if (_PyUnicodeWriter_Prepare(&writer, writer.min_length, 127) == -1)
@@ -8919,6 +8978,7 @@ class EncodingMap "struct encoding_map *" "&EncodingMapType"
 
 struct encoding_map {
     PyObject_HEAD
+    int ascii_identity;
     unsigned char level1[32];
     int count2, count3;
     unsigned char level23[1];
@@ -9043,6 +9103,12 @@ PyUnicode_BuildEncodingMap(PyObject* string)
     mresult = (struct encoding_map*)result;
     mresult->count2 = count2;
     mresult->count3 = count3;
+    mresult->ascii_identity = (length >= 128);
+    for (i = 0; i < 128 && mresult->ascii_identity; i++) {
+        if (PyUnicode_READ(kind, data, i) != (Py_UCS4)i) {
+            mresult->ascii_identity = 0;
+        }
+    }
     mlevel1 = mresult->level1;
     mlevel2 = mresult->level23;
     mlevel3 = mresult->level23 + 16*count2;
@@ -9388,6 +9454,12 @@ _PyUnicode_EncodeCharmap(PyObject *unicode,
     if (size == 0) {
         return Py_GetConstant(Py_CONSTANT_EMPTY_BYTES);
     }
+    if (Py_IS_TYPE(mapping, &EncodingMapType) &&
+        ((struct encoding_map *)mapping)->ascii_identity &&
+        PyUnicode_IS_ASCII(unicode))
+    {
+        return PyBytes_FromStringAndSize(PyUnicode_DATA(unicode), size);
+    }
     const void *data = PyUnicode_DATA(unicode);
     int kind = PyUnicode_KIND(unicode);
 
@@ -9587,23 +9659,37 @@ charmaptranslate_lookup(Py_UCS4 c, PyObject *mapping, PyObject **result, Py_UCS4
 
     if (w == NULL)
         return -1;
-    int rc = PyMapping_GetOptionalItem(mapping, w, &x);
-    Py_DECREF(w);
-    if (rc == 0) {
-        /* No mapping found means: use 1:1 mapping. */
-        *result = NULL;
-        return 0;
-    }
-    if (x == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_LookupError)) {
+    if (PyDict_CheckExact(mapping)) {
+        x = PyDict_GetItemWithError(mapping, w);
+        Py_DECREF(w);
+        if (x == NULL) {
+            if (PyErr_Occurred())
+                return -1;
             /* No mapping found means: use 1:1 mapping. */
-            PyErr_Clear();
             *result = NULL;
             return 0;
-        } else
-            return -1;
+        }
+        Py_INCREF(x);
     }
-    else if (x == Py_None) {
+    else {
+        int rc = PyMapping_GetOptionalItem(mapping, w, &x);
+        Py_DECREF(w);
+        if (rc == 0) {
+            /* No mapping found means: use 1:1 mapping. */
+            *result = NULL;
+            return 0;
+        }
+        if (x == NULL) {
+            if (PyErr_ExceptionMatches(PyExc_LookupError)) {
+                /* No mapping found means: use 1:1 mapping. */
+                PyErr_Clear();
+                *result = NULL;
+                return 0;
+            } else
+                return -1;
+        }
+    }
+    if (x == Py_None) {
         *result = x;
         return 0;
     }
@@ -11273,9 +11359,43 @@ remaining cased characters have lower case.
 [clinic start generated code]*/
 
 static PyObject *
+ascii_title(PyObject *self)
+{
+    Py_ssize_t len = PyUnicode_GET_LENGTH(self);
+    const Py_UCS1 *src = PyUnicode_1BYTE_DATA(self);
+    PyObject *res = PyUnicode_New(len, 127);
+    if (res == NULL) {
+        return NULL;
+    }
+    Py_UCS1 *dst = PyUnicode_1BYTE_DATA(res);
+    int previous_is_cased = 0;
+    for (Py_ssize_t i = 0; i < len; i++) {
+        Py_UCS1 c = src[i];
+        if (c >= 'a' && c <= 'z') {
+            if (!previous_is_cased)
+                c -= 'a' - 'A';
+            previous_is_cased = 1;
+        }
+        else if (c >= 'A' && c <= 'Z') {
+            if (previous_is_cased)
+                c += 'a' - 'A';
+            previous_is_cased = 1;
+        }
+        else {
+            previous_is_cased = 0;
+        }
+        dst[i] = c;
+    }
+    return res;
+}
+
+static PyObject *
 unicode_title_impl(PyObject *self)
 /*[clinic end generated code: output=c75ae03809574902 input=2a07e2c7df94627a]*/
 {
+    if (PyUnicode_IS_ASCII(self)) {
+        return ascii_title(self);
+    }
     return case_operation(self, do_title);
 }
 
@@ -12032,25 +12152,56 @@ unicode_expandtabs_impl(PyObject *self, int tabsize)
     kind = PyUnicode_KIND(self);
     src_data = PyUnicode_DATA(self);
     found = 0;
-    for (; i < src_len; i++) {
-        ch = PyUnicode_READ(kind, src_data, i);
-        if (ch == '\t') {
-            found = 1;
-            if (tabsize > 0) {
-                incr = tabsize - (line_pos % tabsize); /* cannot overflow */
-                if (j > PY_SSIZE_T_MAX - incr)
+    if (kind == PyUnicode_1BYTE_KIND &&
+        memchr(src_data, '\t', src_len) == NULL)
+    {
+        return unicode_result_unchanged(self);
+    }
+    if (kind == PyUnicode_1BYTE_KIND) {
+        const Py_UCS1 *src = (const Py_UCS1 *)src_data;
+        for (; i < src_len; i++) {
+            Py_UCS1 c = src[i];
+            if (c == '\t') {
+                found = 1;
+                if (tabsize > 0) {
+                    incr = tabsize - (line_pos % tabsize);
+                    if (j > PY_SSIZE_T_MAX - incr)
+                        goto overflow;
+                    line_pos += incr;
+                    j += incr;
+                }
+            }
+            else {
+                if (j > PY_SSIZE_T_MAX - 1)
                     goto overflow;
-                line_pos += incr;
-                j += incr;
+                line_pos++;
+                j++;
+                if (c == '\n' || c == '\r')
+                    line_pos = 0;
             }
         }
-        else {
-            if (j > PY_SSIZE_T_MAX - 1)
-                goto overflow;
-            line_pos++;
-            j++;
-            if (ch == '\n' || ch == '\r')
-                line_pos = 0;
+    }
+    else {
+        for (; i < src_len; i++) {
+            ch = PyUnicode_READ(kind, src_data, i);
+            if (ch == '\t') {
+                found = 1;
+                if (tabsize > 0) {
+                    incr = tabsize - (line_pos % tabsize); /* cannot overflow */
+                    if (j > PY_SSIZE_T_MAX - incr)
+                        goto overflow;
+                    line_pos += incr;
+                    j += incr;
+                }
+            }
+            else {
+                if (j > PY_SSIZE_T_MAX - 1)
+                    goto overflow;
+                line_pos++;
+                j++;
+                if (ch == '\n' || ch == '\r')
+                    line_pos = 0;
+            }
         }
     }
     if (!found)
@@ -12064,22 +12215,45 @@ unicode_expandtabs_impl(PyObject *self, int tabsize)
 
     i = j = line_pos = 0;
 
-    for (; i < src_len; i++) {
-        ch = PyUnicode_READ(kind, src_data, i);
-        if (ch == '\t') {
-            if (tabsize > 0) {
-                incr = tabsize - (line_pos % tabsize);
-                line_pos += incr;
-                _PyUnicode_Fill(kind, dest_data, ' ', j, incr);
-                j += incr;
+    if (kind == PyUnicode_1BYTE_KIND) {
+        const Py_UCS1 *src = (const Py_UCS1 *)src_data;
+        Py_UCS1 *dest = (Py_UCS1 *)dest_data;
+        for (; i < src_len; i++) {
+            Py_UCS1 c = src[i];
+            if (c == '\t') {
+                if (tabsize > 0) {
+                    incr = tabsize - (line_pos % tabsize);
+                    line_pos += incr;
+                    memset(dest + j, ' ', incr);
+                    j += incr;
+                }
+            }
+            else {
+                line_pos++;
+                dest[j++] = c;
+                if (c == '\n' || c == '\r')
+                    line_pos = 0;
             }
         }
-        else {
-            line_pos++;
-            PyUnicode_WRITE(kind, dest_data, j, ch);
-            j++;
-            if (ch == '\n' || ch == '\r')
-                line_pos = 0;
+    }
+    else {
+        for (; i < src_len; i++) {
+            ch = PyUnicode_READ(kind, src_data, i);
+            if (ch == '\t') {
+                if (tabsize > 0) {
+                    incr = tabsize - (line_pos % tabsize);
+                    line_pos += incr;
+                    _PyUnicode_Fill(kind, dest_data, ' ', j, incr);
+                    j += incr;
+                }
+            }
+            else {
+                line_pos++;
+                PyUnicode_WRITE(kind, dest_data, j, ch);
+                j++;
+                if (ch == '\n' || ch == '\r')
+                    line_pos = 0;
+            }
         }
     }
     assert (j == PyUnicode_GET_LENGTH(u));

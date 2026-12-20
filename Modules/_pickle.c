@@ -17,6 +17,7 @@
 #include "pycore_moduleobject.h"  // _PyModule_GetState()
 #include "pycore_object.h"        // _PyNone_Type
 #include "pycore_pyerrors.h"      // _PyErr_FormatNote
+#include "pycore_pyhash.h"        // _Py_HashPointerRaw()
 #include "pycore_pystate.h"       // _PyThreadState_GET()
 #include "pycore_runtime.h"       // _Py_ID()
 #include "pycore_setobject.h"     // _PySet_NextEntry()
@@ -834,13 +835,21 @@ PyMemoTable_Size(PyMemoTable *self)
 static int
 PyMemoTable_Clear(PyMemoTable *self)
 {
-    Py_ssize_t i = self->mt_allocated;
-
-    while (--i >= 0) {
-        Py_XDECREF(self->mt_table[i].me_key);
+    size_t remaining = self->mt_used;
+    if (remaining == 0) {
+        return 0;
+    }
+    PyMemoEntry *table = self->mt_table;
+    for (size_t i = 0; remaining; i++) {
+        PyObject *key = table[i].me_key;
+        if (key != NULL) {
+            table[i].me_key = NULL;
+            table[i].me_value = 0;
+            remaining--;
+            Py_DECREF(key);
+        }
     }
     self->mt_used = 0;
-    memset(self->mt_table, 0, self->mt_allocated * sizeof(PyMemoEntry));
     return 0;
 }
 
@@ -865,7 +874,7 @@ _PyMemoTable_Lookup(PyMemoTable *self, PyObject *key)
     size_t mask = self->mt_mask;
     PyMemoEntry *table = self->mt_table;
     PyMemoEntry *entry;
-    Py_hash_t hash = (Py_hash_t)key >> 3;
+    size_t hash = (size_t)_Py_HashPointerRaw(key);
 
     i = hash & mask;
     entry = &table[i];
@@ -2380,7 +2389,16 @@ save_long(PicklerObject *self, PyObject *obj)
     int overflow;
     int status = 0;
 
-    val= PyLong_AsLongAndOverflow(obj, &overflow);
+    if (_PyLong_IsCompact((PyLongObject *)obj)) {
+        val = (long)_PyLong_CompactValue((PyLongObject *)obj);
+        if (self->bin && (unsigned long)val <= 255) {
+            char pdata[2] = {BININT1, (char)val};
+            return _Pickler_Write(self, pdata, 2) < 0 ? -1 : 0;
+        }
+        overflow = 0;
+    } else {
+        val = PyLong_AsLongAndOverflow(obj, &overflow);
+    }
     if (!overflow && (sizeof(long) <= 4 ||
             (val <= 0x7fffffffL && val >= (-0x7fffffffL - 1))))
     {

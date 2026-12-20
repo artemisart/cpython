@@ -330,18 +330,26 @@ def _get_charset_prefix(pattern, flags):
         return [(op, av)]
     elif op is CATEGORY:
         return [(op, av)]
+    elif op in (MAX_REPEAT, MIN_REPEAT, POSSESSIVE_REPEAT):
+        minimum, maximum, item = av
+        if minimum < 1:
+            return None
+        return _get_charset_prefix(item, flags)
     elif op is BRANCH:
         charset = []
         charsetappend = charset.append
         for p in av[1]:
             if not p:
                 return None
-            op, av = p[0]
-            if op is LITERAL and not (iscased and iscased(av)):
-                charsetappend((op, av))
-            else:
+            first = _get_charset_prefix(p, flags)
+            if first is None:
                 return None
-        return charset
+            if any(o is NEGATE for o, _av in first):
+                return None
+            charsetappend(first)
+        if not charset:
+            return None
+        return [item for group in charset for item in group]
     elif op is IN:
         charset = av
         if iscased:

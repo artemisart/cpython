@@ -123,6 +123,18 @@ encoder_encode_float(PyEncoderObject *s, PyObject *obj);
 #define S_CHAR(c) (c >= ' ' && c <= '~' && c != '\\' && c != '"')
 #define IS_WHITESPACE(c) (((c) == ' ') || ((c) == '\t') || ((c) == '\n') || ((c) == '\r'))
 
+static inline int
+write_ascii_literal(PyUnicodeWriter *writer, const char *str, Py_ssize_t len)
+{
+    _PyUnicodeWriter *w = (_PyUnicodeWriter *)writer;
+    if (w->kind == PyUnicode_1BYTE_KIND && len <= w->size - w->pos) {
+        memcpy(w->data + w->pos, str, len);
+        w->pos += len;
+        return 0;
+    }
+    return _PyUnicodeWriter_WriteASCIIString(w, str, len);
+}
+
 static Py_ssize_t
 ascii_escape_unichar(Py_UCS4 c, unsigned char *output, Py_ssize_t chars)
 {
@@ -162,11 +174,31 @@ ascii_escape_unichar(Py_UCS4 c, unsigned char *output, Py_ssize_t chars)
 static Py_ssize_t
 ascii_escape_size(const void *input, int kind, Py_ssize_t input_chars)
 {
-    Py_ssize_t i;
-    Py_ssize_t output_size;
+    Py_ssize_t i = 0;
+    Py_ssize_t output_size = 2;
 
+    if (kind == PyUnicode_1BYTE_KIND && input_chars >= 64 &&
+        input_chars <= PY_SSIZE_T_MAX - 2)
+    {
+        const Py_UCS1 *p = (const Py_UCS1 *)input;
+        /* Most JSON strings need no escaping at all.  The constant-size
+           reduction below is vectorized by optimizing compilers. */
+        for (; i + 16 <= input_chars; i += 16) {
+            unsigned int special = 0;
+            for (Py_ssize_t j = 0; j < 16; j++) {
+                Py_UCS1 c = p[i + j];
+                special |= (unsigned int)((c < ' ') | (c > '~') |
+                                          (c == '"') | (c == '\\'));
+            }
+            if (special) {
+                break;
+            }
+        }
+    }
+    /* Characters skipped by the fast scan need no escaping. */
+    output_size += i;
     /* Compute the output size */
-    for (i = 0, output_size = 2; i < input_chars; i++) {
+    for (; i < input_chars; i++) {
         Py_UCS4 c = PyUnicode_READ(kind, input, i);
         Py_ssize_t d;
         if (S_CHAR(c)) {
@@ -256,7 +288,20 @@ write_escaped_ascii(PyUnicodeWriter *writer, PyObject *pystr)
 
     if (output_size == input_chars + 2) {
         /* No need to escape anything */
-        if (PyUnicodeWriter_WriteChar(writer, '"') < 0) {
+        _PyUnicodeWriter *w = (_PyUnicodeWriter *)writer;
+        if (w->kind <= PyUnicode_1BYTE_KIND && w->maxchar <= 127) {
+            assert(PyUnicode_IS_ASCII(pystr));
+            if (_PyUnicodeWriter_Prepare(w, output_size, 127) < 0) {
+                return -1;
+            }
+            Py_UCS1 *p = (Py_UCS1 *)w->data + w->pos;
+            p[0] = '"';
+            memcpy(p + 1, input, input_chars);
+            p[input_chars + 1] = '"';
+            w->pos += output_size;
+            return 0;
+        }
+        if (_PyUnicodeWriter_WriteCharInline((_PyUnicodeWriter *)writer, '"') < 0) {
             return -1;
         }
         // gh-148241: Avoid PyUnicodeWriter_WriteStr() which calls str(obj)
@@ -265,7 +310,7 @@ write_escaped_ascii(PyUnicodeWriter *writer, PyObject *pystr)
         if (PyUnicodeWriter_WriteASCII(writer, input, input_chars) < 0) {
             return -1;
         }
-        return PyUnicodeWriter_WriteChar(writer, '"');
+        return _PyUnicodeWriter_WriteCharInline((_PyUnicodeWriter *)writer, '"');
     }
 
     PyObject *rval = ascii_escape_unicode_and_size(input, kind, input_chars, output_size);
@@ -400,7 +445,7 @@ write_escaped_unicode(PyUnicodeWriter *writer, PyObject *pystr)
 
     if (output_size == input_chars + 2) {
         /* No need to escape anything */
-        if (PyUnicodeWriter_WriteChar(writer, '"') < 0) {
+        if (_PyUnicodeWriter_WriteCharInline((_PyUnicodeWriter *)writer, '"') < 0) {
             return -1;
         }
         // gh-148241: Avoid PyUnicodeWriter_WriteStr() which calls str(obj)
@@ -408,7 +453,7 @@ write_escaped_unicode(PyUnicodeWriter *writer, PyObject *pystr)
         if (_PyUnicodeWriter_WriteStr((_PyUnicodeWriter*)writer, pystr) < 0) {
             return -1;
         }
-        return PyUnicodeWriter_WriteChar(writer, '"');
+        return _PyUnicodeWriter_WriteCharInline((_PyUnicodeWriter *)writer, '"');
     }
 
     PyObject *rval = escape_unicode_and_size(input, kind, maxchar, input_chars, output_size);
@@ -468,6 +513,78 @@ _build_rval_index_tuple(PyObject *rval, Py_ssize_t idx) {
     return _PyTuple_FromPairSteal(rval, pyidx);
 }
 
+/*
+ * Find the next JSON string delimiter, escape or control byte in a 1-byte
+ * (latin-1) string.  Uses SWAR to test eight bytes at a time and only scans
+ * the matching word to locate the exact byte.
+ */
+static Py_ssize_t
+scan_json_string_1byte(const Py_UCS1 *p, Py_ssize_t start, Py_ssize_t len,
+                       Py_UCS4 *out_char)
+{
+    const uint64_t ones = UINT64_C(0x0101010101010101);
+    const uint64_t highs = UINT64_C(0x8080808080808080);
+    const uint64_t quotes = UINT64_C(0x2222222222222222);
+    const uint64_t slashes = UINT64_C(0x5c5c5c5c5c5c5c5c);
+    const uint64_t controls = UINT64_C(0x2020202020202020);
+
+    Py_ssize_t next = start;
+    while (len - next >= 16) {
+        uint64_t v0, v1;
+        memcpy(&v0, p + next, 8);
+        memcpy(&v1, p + next + 8, 8);
+        uint64_t m0 = v0 ^ quotes;
+        uint64_t s0 = (m0 - ones) & ~m0 & highs;
+        m0 = v0 ^ slashes;
+        s0 |= (m0 - ones) & ~m0 & highs;
+        s0 |= (v0 - controls) & ~v0 & highs;
+        uint64_t m1 = v1 ^ quotes;
+        uint64_t s1 = (m1 - ones) & ~m1 & highs;
+        m1 = v1 ^ slashes;
+        s1 |= (m1 - ones) & ~m1 & highs;
+        s1 |= (v1 - controls) & ~v1 & highs;
+        if (s0 | s1) {
+            Py_ssize_t word = s0 ? next : next + 8;
+            for (Py_ssize_t i = word; i < word + 8; i++) {
+                Py_UCS1 c = p[i];
+                if (c == '"' || c == '\\' || c < 0x20) {
+                    *out_char = c;
+                    return i;
+                }
+            }
+        }
+        next += 16;
+    }
+    while (len - next >= 8) {
+        uint64_t v;
+        memcpy(&v, p + next, 8);
+        uint64_t m = v ^ quotes;
+        uint64_t special = (m - ones) & ~m & highs;
+        m = v ^ slashes;
+        special |= (m - ones) & ~m & highs;
+        special |= (v - controls) & ~v & highs;
+        if (special) {
+            for (Py_ssize_t i = next; i < next + 8; i++) {
+                Py_UCS1 c = p[i];
+                if (c == '"' || c == '\\' || c < 0x20) {
+                    *out_char = c;
+                    return i;
+                }
+            }
+        }
+        next += 8;
+    }
+    for (; next < len; next++) {
+        Py_UCS1 c = p[next];
+        if (c == '"' || c == '\\' || c < 0x20) {
+            *out_char = c;
+            return next;
+        }
+    }
+    *out_char = (Py_UCS4)-1;
+    return len;
+}
+
 static PyObject *
 scanstring_unicode(PyObject *pystr, Py_ssize_t end, int strict, Py_ssize_t *next_end_ptr)
 {
@@ -502,14 +619,25 @@ scanstring_unicode(PyObject *pystr, Py_ssize_t end, int strict, Py_ssize_t *next
         {
             // Use tight scope variable to help register allocation.
             Py_UCS4 d = 0;
-            for (next = end; next < len; next++) {
-                d = PyUnicode_READ(kind, buf, next);
-                if (d == '"' || d == '\\') {
-                    break;
-                }
-                if (d <= 0x1f && strict) {
+            next = end;
+            if (kind == PyUnicode_1BYTE_KIND && strict) {
+                next = scan_json_string_1byte((const Py_UCS1 *)buf,
+                                              next, len, &d);
+                if (d <= 0x1f) {
                     raise_errmsg("Invalid control character at", pystr, next);
                     goto bail;
+                }
+            }
+            else {
+                for (; next < len; next++) {
+                    d = PyUnicode_READ(kind, buf, next);
+                    if (d == '"' || d == '\\') {
+                        break;
+                    }
+                    if (d <= 0x1f && strict) {
+                        raise_errmsg("Invalid control character at", pystr, next);
+                        goto bail;
+                    }
                 }
             }
             c = d;
@@ -629,7 +757,7 @@ scanstring_unicode(PyObject *pystr, Py_ssize_t end, int strict, Py_ssize_t *next
                     end -= 6;
             }
         }
-        if (PyUnicodeWriter_WriteChar(writer, c) < 0) {
+        if (_PyUnicodeWriter_WriteCharInline((_PyUnicodeWriter *)writer, c) < 0) {
             goto bail;
         }
     }
@@ -1619,13 +1747,13 @@ encoder_listencode_obj(PyEncoderObject *s, PyUnicodeWriter *writer,
     int rv;
 
     if (obj == Py_None) {
-      return PyUnicodeWriter_WriteASCII(writer, "null", 4);
+      return write_ascii_literal(writer, "null", 4);
     }
     else if (obj == Py_True) {
-      return PyUnicodeWriter_WriteASCII(writer, "true", 4);
+      return write_ascii_literal(writer, "true", 4);
     }
     else if (obj == Py_False) {
-      return PyUnicodeWriter_WriteASCII(writer, "false", 5);
+      return write_ascii_literal(writer, "false", 5);
     }
     else if (PyUnicode_Check(obj)) {
         return encoder_write_string(s, writer, obj);
@@ -1854,7 +1982,7 @@ encoder_listencode_dict(PyEncoderObject *s, PyUnicodeWriter *writer,
     // the mapping is non-empty (gh-110941).
     if (PyAnyDict_CheckExact(dct) && PyDict_GET_SIZE(dct) == 0) {
         /* Fast path */
-        return PyUnicodeWriter_WriteASCII(writer, "{}", 2);
+        return write_ascii_literal(writer, "{}", 2);
     }
 
     if (s->markers != Py_None) {
@@ -1873,7 +2001,7 @@ encoder_listencode_dict(PyEncoderObject *s, PyUnicodeWriter *writer,
         }
     }
 
-    if (PyUnicodeWriter_WriteChar(writer, '{')) {
+    if (_PyUnicodeWriter_WriteCharInline((_PyUnicodeWriter *)writer, '{')) {
         goto bail;
     }
 
@@ -1925,7 +2053,7 @@ encoder_listencode_dict(PyEncoderObject *s, PyUnicodeWriter *writer,
         }
     }
 
-    if (PyUnicodeWriter_WriteChar(writer, '}')) {
+    if (_PyUnicodeWriter_WriteCharInline((_PyUnicodeWriter *)writer, '}')) {
         goto bail;
     }
     return 0;
@@ -1975,7 +2103,7 @@ encoder_listencode_list(PyEncoderObject *s, PyUnicodeWriter *writer,
         return -1;
     if (PySequence_Fast_GET_SIZE(s_fast) == 0) {
         Py_DECREF(s_fast);
-        return PyUnicodeWriter_WriteASCII(writer, "[]", 2);
+        return write_ascii_literal(writer, "[]", 2);
     }
 
     if (s->markers != Py_None) {
@@ -1994,7 +2122,7 @@ encoder_listencode_list(PyEncoderObject *s, PyUnicodeWriter *writer,
         }
     }
 
-    if (PyUnicodeWriter_WriteChar(writer, '[')) {
+    if (_PyUnicodeWriter_WriteCharInline((_PyUnicodeWriter *)writer, '[')) {
         goto bail;
     }
 
@@ -2029,7 +2157,7 @@ encoder_listencode_list(PyEncoderObject *s, PyUnicodeWriter *writer,
         }
     }
 
-    if (PyUnicodeWriter_WriteChar(writer, ']')) {
+    if (_PyUnicodeWriter_WriteCharInline((_PyUnicodeWriter *)writer, ']')) {
         goto bail;
     }
     Py_DECREF(s_fast);

@@ -759,6 +759,8 @@ state_init(SRE_STATE* state, PatternObject* pattern, PyObject* string,
     state->must_advance = 0;
     state->save_marks = 0;
     state->debug = ((pattern->flags & SRE_FLAG_DEBUG) != 0);
+    state->charset_table = pattern->charset_table_valid
+                           ? pattern->charset_table : NULL;
 
     state->beginning = ptr;
 
@@ -1808,6 +1810,8 @@ _sre_compile_impl(PyObject *module, PyObject *pattern, int flags,
     self = PyObject_GC_NewVar(PatternObject, module_state->Pattern_Type, n);
     if (!self)
         return NULL;
+    memset(self->charset_table, 0, sizeof(self->charset_table));
+    self->charset_table_valid = 0;
     self->weakreflist = NULL;
     self->pattern = NULL;
     self->groupindex = NULL;
@@ -1872,6 +1876,22 @@ _sre_compile_impl(PyObject *module, PyObject *pattern, int flags,
     if (!_validate(self)) {
         Py_DECREF(self);
         return NULL;
+    }
+
+    if (!(flags & SRE_FLAG_LOCALE) &&
+        self->codesize >= 5 && self->code[0] == SRE_OP_INFO &&
+        (self->code[2] & SRE_INFO_CHARSET) &&
+        !(self->code[2] & SRE_INFO_PREFIX))
+    {
+        SRE_STATE state;
+        memset(&state, 0, sizeof(state));
+        const SRE_CODE *charset = self->code + 5;
+        for (int ch = 0; ch < 256; ch++) {
+            if (sre_ucs1_charset(&state, charset, (SRE_CODE)ch)) {
+                self->charset_table[ch >> 6] |= (uint64_t)1 << (ch & 63);
+            }
+        }
+        self->charset_table_valid = 1;
     }
 
     return (PyObject*) self;

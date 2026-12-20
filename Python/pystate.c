@@ -576,8 +576,7 @@ free_interpreter(PyInterpreterState *interp)
     if (interp != &_PyRuntime._main_interpreter) {
         if (_PyMem_obmalloc_state_on_heap(interp)) {
             // interpreter has its own obmalloc state, free it
-            PyMem_RawFree(interp->obmalloc);
-            interp->obmalloc = NULL;
+            _PyMem_FreeObmallocState(interp);
         }
         assert(_Py_IS_ALIGNED(interp, _Alignof(PyInterpreterState)));
         // A daemon thread may still own the embedded initial thread state.

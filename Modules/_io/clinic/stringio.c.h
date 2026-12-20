@@ -135,6 +135,46 @@ exit:
     return return_value;
 }
 
+PyDoc_STRVAR(_io_StringIO_readlines__doc__,
+"readlines($self, hint=-1, /)\n"
+"--\n"
+"\n"
+"Return a list of lines from the stream.\n"
+"\n"
+"hint can be specified to control the number of lines read: no more\n"
+"lines will be read if the total size (in characters) of all lines\n"
+"so far exceeds hint.");
+
+#define _IO_STRINGIO_READLINES_METHODDEF    \
+    {"readlines", _PyCFunction_CAST(_io_StringIO_readlines), METH_FASTCALL, _io_StringIO_readlines__doc__},
+
+static PyObject *
+_io_StringIO_readlines_impl(stringio *self, Py_ssize_t hint);
+
+static PyObject *
+_io_StringIO_readlines(PyObject *self, PyObject *const *args, Py_ssize_t nargs)
+{
+    PyObject *return_value = NULL;
+    Py_ssize_t hint = -1;
+
+    if (!_PyArg_CheckPositional("readlines", nargs, 0, 1)) {
+        goto exit;
+    }
+    if (nargs < 1) {
+        goto skip_optional;
+    }
+    if (!_Py_convert_optional_to_ssize_t(args[0], &hint)) {
+        goto exit;
+    }
+skip_optional:
+    Py_BEGIN_CRITICAL_SECTION(self);
+    return_value = _io_StringIO_readlines_impl((stringio *)self, hint);
+    Py_END_CRITICAL_SECTION();
+
+exit:
+    return return_value;
+}
+
 static PyObject *
 stringio_iternext_impl(stringio *self);
 
@@ -546,4 +586,4 @@ _io_StringIO_newlines_get(PyObject *self, void *Py_UNUSED(context))
 
 #define _IO_STRINGIO_NEWLINES_GETSETDEF {"newlines", (getter)_io_StringIO_newlines_get, (setter)NULL, NULL},
 
-/*[clinic end generated code: output=0540255c876577ea input=a9049054013a1b77]*/
+/*[clinic end generated code: output=677cd26612fc12a0 input=a9049054013a1b77]*/

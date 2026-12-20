@@ -174,19 +174,20 @@ def _deepcopy_list(x, memo, deepcopy=deepcopy):
     y = []
     memo[id(x)] = y
     append = y.append
+    atomic = _atomic_types
     for a in x:
-        append(deepcopy(a, memo))
+        append(a if type(a) in atomic else deepcopy(a, memo))
     return y
 d[list] = _deepcopy_list
 
 def _deepcopy_tuple(x, memo, deepcopy=deepcopy):
-    y = [deepcopy(a, memo) for a in x]
+    atomic = _atomic_types
+    y = [a if type(a) in atomic else deepcopy(a, memo) for a in x]
     # We're not going to put the tuple in the memo, but it's still important we
     # check for it, in case the tuple contains recursive mutable structures.
-    try:
-        return memo[id(x)]
-    except KeyError:
-        pass
+    d = id(x)
+    if d in memo:
+        return memo[d]
     for k, j in zip(x, y):
         if k is not j:
             y = tuple(y)
@@ -199,8 +200,13 @@ d[tuple] = _deepcopy_tuple
 def _deepcopy_dict(x, memo, deepcopy=deepcopy):
     y = {}
     memo[id(x)] = y
+    atomic = _atomic_types
     for key, value in x.items():
-        y[deepcopy(key, memo)] = deepcopy(value, memo)
+        if type(key) not in atomic:
+            key = deepcopy(key, memo)
+        if type(value) not in atomic:
+            value = deepcopy(value, memo)
+        y[key] = value
     return y
 d[dict] = _deepcopy_dict
 
@@ -239,11 +245,12 @@ def _keep_alive(x, memo):
     normally not be used unless someone tries to deepcopy
     the memo itself...
     """
-    try:
-        memo[id(memo)].append(x)
-    except KeyError:
+    d = id(memo)
+    if d in memo:
+        memo[d].append(x)
+    else:
         # aha, this is the first one :-)
-        memo[id(memo)]=[x]
+        memo[d] = [x]
 
 def _reconstruct(x, memo, func, args,
                  state=None, listiter=None, dictiter=None,

@@ -1806,6 +1806,10 @@ typedef struct _obmalloc_state OMState;
  * tree arrays are fairly large but are sparsely used.  */
 static struct _obmalloc_state obmalloc_state_main;
 static bool obmalloc_state_initialized;
+/* Number of interpreters with an obmalloc state other than the main one.
+   When this is zero, get_state() can skip the thread-local interpreter
+   lookup; this matters on platforms where TLS access is a function call. */
+static Py_ssize_t num_extra_obmalloc_states;
 
 static inline int
 has_own_state(PyInterpreterState *interp)
@@ -1818,6 +1822,13 @@ has_own_state(PyInterpreterState *interp)
 static inline OMState *
 get_state(void)
 {
+#if defined(__APPLE__)
+    if (LIKELY(obmalloc_state_initialized &&
+               _Py_atomic_load_ssize_relaxed(&num_extra_obmalloc_states) == 0))
+    {
+        return &obmalloc_state_main;
+    }
+#endif
     PyInterpreterState *interp = _PyInterpreterState_GET();
     assert(interp->obmalloc != NULL); // otherwise not initialized or freed
     return interp->obmalloc;
@@ -3618,10 +3629,24 @@ int _PyMem_init_obmalloc(PyInterpreterState *interp)
         if (interp->obmalloc == NULL) {
             return -1;
         }
+        _Py_atomic_add_ssize_relaxed(&num_extra_obmalloc_states, 1);
         init_obmalloc_pools(interp);
     }
 #endif /* WITH_PYMALLOC */
     return 0; // success
+}
+
+void
+_PyMem_FreeObmallocState(PyInterpreterState *interp)
+{
+#ifdef WITH_PYMALLOC
+    OMState *state = interp->obmalloc;
+    if (state != NULL && state != &obmalloc_state_main) {
+        _Py_atomic_add_ssize_relaxed(&num_extra_obmalloc_states, -1);
+        PyMem_RawFree(state);
+    }
+    interp->obmalloc = NULL;
+#endif
 }
 
 
