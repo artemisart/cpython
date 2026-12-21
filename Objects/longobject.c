@@ -288,7 +288,7 @@ _PyLong_FromSTwoDigits(stwodigits x)
     }
     assert(x != 0);
     if (_PyLong_IsMediumInt(x)) {
-        return (PyLongObject*)_PyLong_FromMedium(NULL, (sdigit)x);
+        return (PyLongObject*)_PyLong_FromMedium((sdigit)x);
     }
     return (PyLongObject*)_PyLong_FromLarge(x);
 }
@@ -318,7 +318,7 @@ _PyLong_Negate(PyLongObject **x_p)
             return get_small_int((sdigit)(ival));                                   \
         }                                                                           \
         if (-(INT_TYPE)PyLong_MASK <= (ival) && (ival) <= (INT_TYPE)PyLong_MASK) {  \
-            return _PyLong_FromMedium(NULL, (sdigit)(ival));                        \
+            return _PyLong_FromMedium((sdigit)(ival));                              \
         }                                                                           \
         UINT_TYPE abs_ival = (ival) < 0 ? 0U-(UINT_TYPE)(ival) : (UINT_TYPE)(ival); \
         /* Do shift in two steps to avoid possible undefined behavior. */           \
@@ -360,7 +360,7 @@ PyLong_FromLong(long ival)
             return get_small_int((sdigit)(ival)); \
         } \
         if ((ival) <= PyLong_MASK) { \
-            return _PyLong_FromMedium(NULL, (sdigit)(ival)); \
+            return _PyLong_FromMedium((sdigit)(ival)); \
         } \
         /* Do shift in two steps to avoid possible undefined behavior. */ \
         INT_TYPE t = (ival) >> PyLong_SHIFT >> PyLong_SHIFT; \

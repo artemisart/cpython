@@ -1509,6 +1509,24 @@ class TestSpecializer(TestBase):
         self.assertEqual(arithmetic(limit, 1), (base, limit - 1, limit))
         self.assertEqual(arithmetic(-limit, limit), (0, -2 * limit, -limit**2))
 
+    @requires_specialization
+    def test_float_results(self):
+        def arithmetic(a, b):
+            return a + b, a - b, a * b
+
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            arithmetic(1.5, 2.5)
+        for op in ('ADD', 'SUBTRACT', 'MULTIPLY'):
+            self.assert_specialized(arithmetic, f'BINARY_OP_{op}_FLOAT')
+
+        # Each result is a distinct object, whether it is newly allocated
+        # (first pass) or recycled from a previously released float.
+        for _ in range(2):
+            results = [arithmetic(1.5, 2.5) for _ in range(200)]
+            self.assertEqual(set(results), {(4.0, -1.0, 3.75)})
+            self.assertEqual(len({id(x) for r in results for x in r}), 600)
+            del results
+
     @cpython_only
     @requires_specialization
     def test_binary_op(self):

@@ -466,10 +466,27 @@ static inline void Py_DECREF_MORTAL_SPECIALIZED(PyObject *op, destructor destruc
 #endif
 
 /* Inline functions trading binary compatibility for speed:
+   _PyObject_NewReference() is the fast version of _Py_NewReference(),
    _PyObject_Init() is the fast version of PyObject_Init(), and
    _PyObject_InitVar() is the fast version of PyObject_InitVar().
 
    These inline functions must not be called with op=NULL. */
+static inline void
+_PyObject_NewReference(PyObject *op)
+{
+#if defined(Py_GIL_DISABLED) || defined(Py_REF_DEBUG) || defined(Py_TRACE_REFS)
+    _Py_NewReference(op);
+#else
+    // Skip the immortal object check in Py_SET_REFCNT; always set refcnt to 1
+#  if SIZEOF_VOID_P > 4
+    op->ob_refcnt_full = 1;
+#  else
+    op->ob_refcnt = 1;
+#  endif
+    _PyReftracerTrack(op, PyRefTracer_CREATE);
+#endif
+}
+
 static inline void
 _PyObject_Init(PyObject *op, PyTypeObject *typeobj)
 {

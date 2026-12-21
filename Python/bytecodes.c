@@ -792,7 +792,7 @@ dummy_func(
             double dres =
                 ((PyFloatObject *)left_o)->ob_fval *
                 ((PyFloatObject *)right_o)->ob_fval;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 ERROR_NO_POP();
             }
@@ -812,7 +812,7 @@ dummy_func(
             double dres =
                 ((PyFloatObject *)left_o)->ob_fval +
                 ((PyFloatObject *)right_o)->ob_fval;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 ERROR_NO_POP();
             }
@@ -832,7 +832,7 @@ dummy_func(
             double dres =
                 ((PyFloatObject *)left_o)->ob_fval -
                 ((PyFloatObject *)right_o)->ob_fval;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 ERROR_NO_POP();
             }
@@ -917,7 +917,7 @@ dummy_func(
                 ERROR_NO_POP();
             }
             double dres = ((PyFloatObject *)left_o)->ob_fval / divisor;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 ERROR_NO_POP();
             }

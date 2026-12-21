@@ -360,10 +360,6 @@ _PyFrame_ClearLocalsFast(_PyInterpreterFrame *frame)
     _PyStackRef *locals = frame->localsplus;
     // Hide the stack before closing references, which can run finalizers.
     frame->stackpointer = locals;
-#ifdef __clang__
-    // Keep this loop compact when inlined into multiple interpreter handlers.
-#  pragma clang loop unroll(disable)
-#endif
     while (sp > locals) {
         sp--;
         PyStackRef_XCLOSE(*sp);
@@ -408,6 +404,19 @@ _PyThreadState_HasStackSpace(PyThreadState *tstate, int size)
     );
     return tstate->datastack_top != NULL &&
         size < tstate->datastack_limit - tstate->datastack_top;
+}
+
+// Push a frame if doing so does not require a new stack chunk.
+static inline _PyInterpreterFrame *
+_PyThreadState_TryPushFrame(PyThreadState *tstate, size_t size)
+{
+    assert(size < INT_MAX/sizeof(PyObject *));
+    if (!_PyThreadState_HasStackSpace(tstate, (int)size)) {
+        return NULL;
+    }
+    _PyInterpreterFrame *res = (_PyInterpreterFrame *)tstate->datastack_top;
+    tstate->datastack_top += size;
+    return res;
 }
 
 // Exported for external JIT support

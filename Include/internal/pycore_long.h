@@ -355,8 +355,9 @@ _PyLong_IsMediumInt(stwodigits x)
     return x_plus_mask < ((twodigits)PyLong_MASK) + PyLong_BASE;
 }
 
-// Return NULL without setting an exception on allocation failure, so that
-// specialized integer operations can fall back to the generic operation.
+// Create a medium int using the given freelists. Return NULL without setting
+// an exception on allocation failure, so that specialized integer operations
+// can fall back to the generic operation.
 static inline PyObject *
 _PyLong_TryFromMedium(struct _Py_freelists *freelists, sdigit x)
 {
@@ -378,21 +379,28 @@ _PyLong_TryFromMedium(struct _Py_freelists *freelists, sdigit x)
 }
 
 static inline PyObject *
-_PyLong_FromMedium(PyThreadState *tstate, sdigit x)
+_PyLong_FromMedium(sdigit x)
 {
-    struct _Py_freelists *freelists = tstate != NULL
-        ? _PyThreadState_GetFreelists(tstate) : _Py_freelists_GET();
-    PyObject *res = _PyLong_TryFromMedium(freelists, x);
-    return res != NULL ? res : PyErr_NoMemory();
+    PyObject *res = _PyLong_TryFromMedium(_Py_freelists_GET(), x);
+    if (res == NULL) {
+        PyErr_NoMemory();
+    }
+    return res;
 }
 
-// The caller has already ruled out cached small integers.
+// Equivalent to PyLong_FromLong() for values that are not cached small ints.
+// Passing the current thread state avoids looking it up again.
 static inline PyObject *
 _PyLong_FromLongNonSmall(PyThreadState *tstate, long ival)
 {
     assert(!_PY_IS_SMALL_INT(ival));
     if (_PyLong_IsMediumInt(ival)) {
-        return _PyLong_FromMedium(tstate, (sdigit)ival);
+        PyObject *res = _PyLong_TryFromMedium(
+            _PyThreadState_GetFreelists(tstate), (sdigit)ival);
+        if (res == NULL) {
+            PyErr_NoMemory();
+        }
+        return res;
     }
     return _PyLong_FromLarge(ival);
 }
@@ -404,7 +412,7 @@ _PyLong_FromLongFast(long ival)
     if (_PY_IS_SMALL_INT(ival)) {
         return (PyObject *)&_PyLong_SMALL_INTS[_PY_NSMALLNEGINTS + ival];
     }
-    return _PyLong_FromLongNonSmall(NULL, ival);
+    return _PyLong_FromLongNonSmall(_PyThreadState_GET(), ival);
 }
 
 // Return a borrowed stack reference to a cached small int.

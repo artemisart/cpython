@@ -145,7 +145,7 @@
                 double dres =
                 ((PyFloatObject *)left_o)->ob_fval +
                 ((PyFloatObject *)right_o)->ob_fval;
-                PyObject *d = PyFloat_FromDouble(dres);
+                PyObject *d = _PyFloat_FromDouble(tstate, dres);
                 if (d == NULL) {
                     JUMP_TO_LABEL(error);
                 }
@@ -539,7 +539,7 @@
                 double dres =
                 ((PyFloatObject *)left_o)->ob_fval *
                 ((PyFloatObject *)right_o)->ob_fval;
-                PyObject *d = PyFloat_FromDouble(dres);
+                PyObject *d = _PyFloat_FromDouble(tstate, dres);
                 if (d == NULL) {
                     JUMP_TO_LABEL(error);
                 }
@@ -1311,7 +1311,7 @@
                 double dres =
                 ((PyFloatObject *)left_o)->ob_fval -
                 ((PyFloatObject *)right_o)->ob_fval;
-                PyObject *d = PyFloat_FromDouble(dres);
+                PyObject *d = _PyFloat_FromDouble(tstate, dres);
                 if (d == NULL) {
                     JUMP_TO_LABEL(error);
                 }

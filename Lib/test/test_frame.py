@@ -976,6 +976,28 @@ class TestIncompleteFrameAreInvisible(unittest.TestCase):
         f()
         self.assertEqual(results, [200, 200])
 
+    def test_frames_across_stack_chunks(self):
+        # Push and pop frames through every way of binding arguments while
+        # the recursion crosses data stack chunk boundaries.
+        def positional(n, acc):
+            return positional(n - 1, acc + 1) if n else acc
+
+        def default(n, acc=0, pad=None):
+            return default(n - 1, acc + 1) if n else acc
+
+        def keyword(n, *, acc=0):
+            return keyword(n - 1, acc=acc + 1) if n else acc
+
+        def failing(n):
+            return failing(n - 1) if n else keyword(0, unknown=1)
+
+        for depth in range(0, 400, 7):
+            with self.subTest(depth=depth):
+                self.assertEqual(positional(depth, 0), depth)
+                self.assertEqual(default(depth), depth)
+                self.assertEqual(keyword(depth), depth)
+                self.assertRaises(TypeError, failing, depth)
+
     @support.cpython_only
     @threading_helper.requires_working_threading()
     def test_sneaky_frame_object_teardown(self):

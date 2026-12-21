@@ -3480,7 +3480,9 @@ _PyThreadState_PushFrame(PyThreadState *tstate, size_t size)
 void
 _PyThreadState_PopFrame(PyThreadState *tstate, _PyInterpreterFrame * frame)
 {
-    if (!_PyThreadState_TryPopFrame(tstate, frame)) {
+    assert(tstate->datastack_chunk);
+    PyObject **base = (PyObject **)frame;
+    if (base == &tstate->datastack_chunk->data[0]) {
         _PyStackChunk *chunk = tstate->datastack_chunk;
         _PyStackChunk *previous = chunk->previous;
         _PyStackChunk *cached = tstate->datastack_cached_chunk;
@@ -3494,6 +3496,11 @@ _PyThreadState_PopFrame(PyThreadState *tstate, _PyInterpreterFrame * frame)
             _PyObject_VirtualFree(cached, cached->size);
         }
         tstate->datastack_cached_chunk = chunk;
+    }
+    else {
+        assert(tstate->datastack_top);
+        assert(tstate->datastack_top >= base);
+        tstate->datastack_top = base;
     }
 }
 

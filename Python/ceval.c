@@ -2117,9 +2117,12 @@ _PyEvalFramePushAndInit(PyThreadState *tstate, _PyStackRef func,
     PyFunctionObject *func_obj = (PyFunctionObject *)PyStackRef_AsPyObjectBorrow(func);
     PyCodeObject * code = (PyCodeObject *)func_obj->func_code;
     CALL_STAT_INC(frames_pushed);
-    _PyInterpreterFrame *frame = _PyThreadState_PushFrame(tstate, code->co_framesize);
+    _PyInterpreterFrame *frame = _PyThreadState_TryPushFrame(tstate, code->co_framesize);
     if (frame == NULL) {
-        goto fail;
+        frame = _PyThreadState_PushFrame(tstate, code->co_framesize);
+        if (frame == NULL) {
+            goto fail;
+        }
     }
     _PyFrame_Initialize(tstate, frame, func, locals, code, 0, previous);
     if (initialize_locals(tstate, func_obj, frame->localsplus, args, argcount, kwnames)) {
@@ -2215,29 +2218,14 @@ error:
     return NULL;
 }
 
-PyObject *
-_PyEval_Vector(PyThreadState *tstate, PyFunctionObject *func,
-               PyObject *locals,
-               PyObject* const* args, size_t argcount,
-               PyObject *kwnames)
+// Kept out of line so that the fast path of _PyEval_Vector() does not pay
+// for the stack array of this function.
+static Py_NO_INLINE PyObject *
+eval_vector_generic(PyThreadState *tstate, PyFunctionObject *func,
+                    PyObject *locals,
+                    PyObject* const* args, size_t argcount,
+                    PyObject *kwnames)
 {
-    // For exact positional calls, convert the arguments directly into the
-    // frame's locals, as CALL_PY_EXACT_ARGS does for stack references.
-    PyCodeObject *code = (PyCodeObject *)func->func_code;
-    if (kwnames == NULL && locals == NULL &&
-        argcount == (size_t)code->co_argcount && code->co_kwonlyargcount == 0 &&
-        !(code->co_flags & (CO_VARARGS | CO_VARKEYWORDS)) &&
-        _PyThreadState_HasStackSpace(tstate, code->co_framesize))
-    {
-        _PyInterpreterFrame *frame = _PyFrame_PushUnchecked(
-            tstate, PyStackRef_FromPyObjectNew(func), code->co_argcount, NULL);
-        for (size_t i = 0; i < argcount; i++) {
-            frame->localsplus[i] = PyStackRef_FromPyObjectNew(args[i]);
-        }
-        EVAL_CALL_STAT_INC(EVAL_CALL_VECTOR);
-        return _PyEval_EvalFrame(tstate, frame, 0);
-    }
-
     size_t total_args = argcount;
     if (kwnames) {
         total_args += PyTuple_GET_SIZE(kwnames);
@@ -2270,6 +2258,31 @@ _PyEval_Vector(PyThreadState *tstate, PyFunctionObject *func,
     }
     EVAL_CALL_STAT_INC(EVAL_CALL_VECTOR);
     return _PyEval_EvalFrame(tstate, frame, 0);
+}
+
+PyObject *
+_PyEval_Vector(PyThreadState *tstate, PyFunctionObject *func,
+               PyObject *locals,
+               PyObject* const* args, size_t argcount,
+               PyObject *kwnames)
+{
+    // For exact positional calls, convert the arguments directly into the
+    // frame's locals, as CALL_PY_EXACT_ARGS does for stack references.
+    PyCodeObject *code = (PyCodeObject *)func->func_code;
+    if (kwnames == NULL && locals == NULL &&
+        argcount == (size_t)code->co_argcount && code->co_kwonlyargcount == 0 &&
+        !(code->co_flags & (CO_VARARGS | CO_VARKEYWORDS)) &&
+        _PyThreadState_HasStackSpace(tstate, code->co_framesize))
+    {
+        _PyInterpreterFrame *frame = _PyFrame_PushUnchecked(
+            tstate, PyStackRef_FromPyObjectNew(func), code->co_argcount, NULL);
+        for (size_t i = 0; i < argcount; i++) {
+            frame->localsplus[i] = PyStackRef_FromPyObjectNew(args[i]);
+        }
+        EVAL_CALL_STAT_INC(EVAL_CALL_VECTOR);
+        return _PyEval_EvalFrame(tstate, frame, 0);
+    }
+    return eval_vector_generic(tstate, func, locals, args, argcount, kwnames);
 }
 
 /* Legacy API */

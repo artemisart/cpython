@@ -5332,7 +5332,7 @@
             double dres =
             ((PyFloatObject *)left_o)->ob_fval *
             ((PyFloatObject *)right_o)->ob_fval;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 SET_CURRENT_CACHED_VALUES(0);
                 JUMP_TO_ERROR();
@@ -5369,7 +5369,7 @@
             double dres =
             ((PyFloatObject *)left_o)->ob_fval *
             ((PyFloatObject *)right_o)->ob_fval;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 stack_pointer[0] = right;
                 stack_pointer += 1;
@@ -5410,7 +5410,7 @@
             double dres =
             ((PyFloatObject *)left_o)->ob_fval *
             ((PyFloatObject *)right_o)->ob_fval;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 stack_pointer[0] = left;
                 stack_pointer[1] = right;
@@ -5448,7 +5448,7 @@
             double dres =
             ((PyFloatObject *)left_o)->ob_fval +
             ((PyFloatObject *)right_o)->ob_fval;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 SET_CURRENT_CACHED_VALUES(0);
                 JUMP_TO_ERROR();
@@ -5485,7 +5485,7 @@
             double dres =
             ((PyFloatObject *)left_o)->ob_fval +
             ((PyFloatObject *)right_o)->ob_fval;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 stack_pointer[0] = right;
                 stack_pointer += 1;
@@ -5526,7 +5526,7 @@
             double dres =
             ((PyFloatObject *)left_o)->ob_fval +
             ((PyFloatObject *)right_o)->ob_fval;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 stack_pointer[0] = left;
                 stack_pointer[1] = right;
@@ -5564,7 +5564,7 @@
             double dres =
             ((PyFloatObject *)left_o)->ob_fval -
             ((PyFloatObject *)right_o)->ob_fval;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 SET_CURRENT_CACHED_VALUES(0);
                 JUMP_TO_ERROR();
@@ -5601,7 +5601,7 @@
             double dres =
             ((PyFloatObject *)left_o)->ob_fval -
             ((PyFloatObject *)right_o)->ob_fval;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 stack_pointer[0] = right;
                 stack_pointer += 1;
@@ -5642,7 +5642,7 @@
             double dres =
             ((PyFloatObject *)left_o)->ob_fval -
             ((PyFloatObject *)right_o)->ob_fval;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 stack_pointer[0] = left;
                 stack_pointer[1] = right;
@@ -6132,7 +6132,7 @@
                 JUMP_TO_ERROR();
             }
             double dres = ((PyFloatObject *)left_o)->ob_fval / divisor;
-            PyObject *d = PyFloat_FromDouble(dres);
+            PyObject *d = _PyFloat_FromDouble(tstate, dres);
             if (d == NULL) {
                 stack_pointer[0] = left;
                 stack_pointer[1] = right;

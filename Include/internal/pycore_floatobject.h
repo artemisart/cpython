@@ -8,6 +8,7 @@ extern "C" {
 #  error "this header requires Py_BUILD_CORE define"
 #endif
 
+#include "pycore_freelist.h"      // _PyFreeList_Pop()
 #include "pycore_unicodeobject.h" // _PyUnicodeWriter
 
 /* runtime lifecycle */
@@ -19,6 +20,20 @@ extern void _PyFloat_FiniType(PyInterpreterState *);
 
 
 PyAPI_FUNC(void) _PyFloat_ExactDealloc(PyObject *op);
+
+// Fast version of PyFloat_FromDouble(): reuse a float from the freelist of
+// the current thread state without looking the thread state up.
+static inline PyObject *
+_PyFloat_FromDouble(PyThreadState *tstate, double fval)
+{
+    PyFloatObject *op = (PyFloatObject *)_PyFreeList_Pop(
+        &_PyThreadState_GetFreelists(tstate)->floats);
+    if (op == NULL) {
+        return PyFloat_FromDouble(fval);
+    }
+    op->ob_fval = fval;
+    return (PyObject *)op;
+}
 
 
 extern void _PyFloat_DebugMallocStats(FILE* out);
