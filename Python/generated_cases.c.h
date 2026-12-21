@@ -218,7 +218,7 @@
                 assert(PyLong_CheckExact(right_o));
                 assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
                 STAT_INC(BINARY_OP, hit);
-                res = _PyCompactLong_Add((PyLongObject *)left_o, (PyLongObject *)right_o);
+                res = _PyCompactLong_Add(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
                 if (PyStackRef_IsNull(res)) {
                     UPDATE_MISS_STATS(BINARY_OP);
                     assert(_PyOpcode_Deopt[opcode] == (BINARY_OP));
@@ -612,7 +612,7 @@
                 assert(PyLong_CheckExact(right_o));
                 assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
                 STAT_INC(BINARY_OP, hit);
-                res = _PyCompactLong_Multiply((PyLongObject *)left_o, (PyLongObject *)right_o);
+                res = _PyCompactLong_Multiply(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
                 if (PyStackRef_IsNull(res)) {
                     UPDATE_MISS_STATS(BINARY_OP);
                     assert(_PyOpcode_Deopt[opcode] == (BINARY_OP));
@@ -1384,7 +1384,7 @@
                 assert(PyLong_CheckExact(right_o));
                 assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
                 STAT_INC(BINARY_OP, hit);
-                res = _PyCompactLong_Subtract((PyLongObject *)left_o, (PyLongObject *)right_o);
+                res = _PyCompactLong_Subtract(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
                 if (PyStackRef_IsNull(res)) {
                     UPDATE_MISS_STATS(BINARY_OP);
                     assert(_PyOpcode_Deopt[opcode] == (BINARY_OP));
@@ -6613,7 +6613,7 @@
                     next = _PyLong_SmallIntStackRef(value);
                 }
                 else {
-                    PyObject *res = _PyLong_FromLongNonSmall(value);
+                    PyObject *res = _PyLong_FromLongNonSmall(tstate, value);
                     if (res == NULL) {
                         JUMP_TO_LABEL(error);
                     }

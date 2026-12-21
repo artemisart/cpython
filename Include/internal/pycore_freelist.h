@@ -14,6 +14,18 @@ extern "C" {
 #include "pycore_pystate.h"             // _PyThreadState_GET
 #include "pycore_stats.h"               // OBJECT_STAT_INC
 
+// Avoid a thread-local lookup when the interpreter already has the tstate.
+static inline struct _Py_freelists *
+_PyThreadState_GetFreelists(PyThreadState *tstate)
+{
+    assert(tstate == _PyThreadState_GET());
+#ifdef Py_GIL_DISABLED
+    return &((_PyThreadStateImpl *)tstate)->freelists;
+#else
+    return &tstate->interp->object_state.freelists;
+#endif
+}
+
 static inline struct _Py_freelists *
 _Py_freelists_GET(void)
 {
@@ -22,8 +34,7 @@ _Py_freelists_GET(void)
 #endif
 
 #ifdef Py_GIL_DISABLED
-    PyThreadState *tstate = _PyThreadState_GET();
-    return &((_PyThreadStateImpl*)tstate)->freelists;
+    return _PyThreadState_GetFreelists(_PyThreadState_GET());
 #else
     PyInterpreterState *interp = _PyInterpreterState_GET();
     return &interp->object_state.freelists;

@@ -99,15 +99,7 @@ take_ownership(PyFrameObject *f, _PyInterpreterFrame *frame)
 void
 _PyFrame_ClearLocals(_PyInterpreterFrame *frame)
 {
-    assert(frame->stackpointer != NULL);
-    _PyStackRef *sp = frame->stackpointer;
-    _PyStackRef *locals = frame->localsplus;
-    frame->stackpointer = locals;
-    while (sp > locals) {
-        sp--;
-        PyStackRef_XCLOSE(*sp);
-    }
-    Py_CLEAR(frame->f_locals);
+    _PyFrame_ClearLocalsFast(frame);
 }
 
 void

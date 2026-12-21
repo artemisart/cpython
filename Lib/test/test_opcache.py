@@ -1492,6 +1492,23 @@ class TestInstanceDict(unittest.TestCase):
 
 class TestSpecializer(TestBase):
 
+    @requires_specialization
+    def test_compact_int_results(self):
+        def arithmetic(a, b):
+            return a + b, a - b, a * b
+
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            arithmetic(2, 3)
+        for op in ('ADD', 'SUBTRACT', 'MULTIPLY'):
+            self.assert_specialized(arithmetic, f'BINARY_OP_{op}_INT')
+
+        # Compact operands may produce a result requiring two digits.
+        base = 1 << sys.int_info.bits_per_digit
+        limit = base - 1
+        self.assertEqual(arithmetic(-limit, 1), (1 - limit, -base, -limit))
+        self.assertEqual(arithmetic(limit, 1), (base, limit - 1, limit))
+        self.assertEqual(arithmetic(-limit, limit), (0, -2 * limit, -limit**2))
+
     @cpython_only
     @requires_specialization
     def test_binary_op(self):

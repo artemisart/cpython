@@ -679,7 +679,7 @@ gen_try_set_executing(PyGenObject *gen)
         }                                                                \
     } while (0);                                                         \
     if (PyStackRef_IsNull(_int_inplace_res)) {                           \
-        _int_inplace_res = FUNC(                                         \
+        _int_inplace_res = FUNC(tstate,                                  \
             (PyLongObject *)PyStackRef_AsPyObjectBorrow(left),           \
             (PyLongObject *)PyStackRef_AsPyObjectBorrow(right));         \
     }

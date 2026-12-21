@@ -669,7 +669,7 @@ dummy_func(
             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
 
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Multiply((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyCompactLong_Multiply(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
             EXIT_IF(PyStackRef_IsNull(res));
             l = left;
             r = right;
@@ -684,7 +684,7 @@ dummy_func(
             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
 
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Add((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyCompactLong_Add(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
             EXIT_IF(PyStackRef_IsNull(res));
             l = left;
             r = right;
@@ -699,7 +699,7 @@ dummy_func(
             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
 
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Subtract((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyCompactLong_Subtract(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
             EXIT_IF(PyStackRef_IsNull(res));
             l = left;
             r = right;
@@ -4083,7 +4083,7 @@ dummy_func(
                 next = _PyLong_SmallIntStackRef(value);
             }
             else {
-                PyObject *res = _PyLong_FromLongNonSmall(value);
+                PyObject *res = _PyLong_FromLongNonSmall(tstate, value);
                 ERROR_IF(res == NULL);
                 next = PyStackRef_FromPyObjectStealMortal(res);
             }

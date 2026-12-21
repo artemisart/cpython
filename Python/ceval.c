@@ -1857,27 +1857,24 @@ initialize_locals(PyThreadState *tstate, PyFunctionObject *func,
     /* Handle keyword arguments */
     if (kwnames != NULL) {
         Py_ssize_t kwcount = PyTuple_GET_SIZE(kwnames);
+        PyObject **co_varnames = _PyTuple_ITEMS(co->co_localsplusnames);
         for (i = 0; i < kwcount; i++) {
-            PyObject **co_varnames;
             PyObject *keyword = PyTuple_GET_ITEM(kwnames, i);
             _PyStackRef value_stackref = args[i+argcount];
             Py_ssize_t j;
 
+            // Parameter names are strings, so an identity match also
+            // establishes that the keyword is a string.
+            for (j = co->co_posonlyargcount; j < total_args; j++) {
+                if (co_varnames[j] == keyword) {
+                    goto kw_found;
+                }
+            }
             if (keyword == NULL || !PyUnicode_Check(keyword)) {
                 _PyErr_Format(tstate, PyExc_TypeError,
                               "%U() keywords must be strings",
                               FT_ATOMIC_LOAD_PTR_ACQUIRE(func->func_qualname));
                 goto kw_fail;
-            }
-
-            /* Speed hack: do raw pointer compares. As names are
-            normally interned this should almost always hit. */
-            co_varnames = ((PyTupleObject *)(co->co_localsplusnames))->ob_item;
-            for (j = co->co_posonlyargcount; j < total_args; j++) {
-                PyObject *varname = co_varnames[j];
-                if (varname == keyword) {
-                    goto kw_found;
-                }
             }
 
             /* Slow fallback, just in case */
@@ -1955,6 +1952,11 @@ initialize_locals(PyThreadState *tstate, PyFunctionObject *func,
                 goto kw_fail;
             }
             localsplus[j] = value_stackref;
+        }
+        // Without **kwargs, each keyword filled a distinct parameter slot.
+        // If all slots are filled, there is no need to look up defaults.
+        if (kwdict == NULL && argcount == n && n + kwcount == total_args) {
+            return 0;
         }
     }
 
@@ -2056,10 +2058,20 @@ clear_thread_frame(PyThreadState *tstate, _PyInterpreterFrame * frame)
     // _PyThreadState_PopFrame, since f_code is already cleared at that point:
     assert((PyObject **)frame + _PyFrame_GetCode(frame)->co_framesize ==
         tstate->datastack_top);
-    assert(frame->frame_obj == NULL || frame->frame_obj->f_frame == frame);
-    _PyFrame_ClearExceptCode(frame);
+    assert(tstate->current_frame != frame);
+    if (FT_ATOMIC_LOAD_PTR_RELAXED(frame->frame_obj) == NULL) {
+        _PyFrame_ClearLocalsFast(frame);
+        PyStackRef_CLEAR(frame->f_funcobj);
+    }
+    else {
+        // A surviving frame object may need to take ownership of the locals.
+        assert(frame->frame_obj->f_frame == frame);
+        _PyFrame_ClearExceptCode(frame);
+    }
     PyStackRef_CLEAR(frame->f_executable);
-    _PyThreadState_PopFrame(tstate, frame);
+    if (!_PyThreadState_TryPopFrame(tstate, frame)) {
+        _PyThreadState_PopFrame(tstate, frame);
+    }
 }
 
 static void
@@ -2209,6 +2221,23 @@ _PyEval_Vector(PyThreadState *tstate, PyFunctionObject *func,
                PyObject* const* args, size_t argcount,
                PyObject *kwnames)
 {
+    // For exact positional calls, convert the arguments directly into the
+    // frame's locals, as CALL_PY_EXACT_ARGS does for stack references.
+    PyCodeObject *code = (PyCodeObject *)func->func_code;
+    if (kwnames == NULL && locals == NULL &&
+        argcount == (size_t)code->co_argcount && code->co_kwonlyargcount == 0 &&
+        !(code->co_flags & (CO_VARARGS | CO_VARKEYWORDS)) &&
+        _PyThreadState_HasStackSpace(tstate, code->co_framesize))
+    {
+        _PyInterpreterFrame *frame = _PyFrame_PushUnchecked(
+            tstate, PyStackRef_FromPyObjectNew(func), code->co_argcount, NULL);
+        for (size_t i = 0; i < argcount; i++) {
+            frame->localsplus[i] = PyStackRef_FromPyObjectNew(args[i]);
+        }
+        EVAL_CALL_STAT_INC(EVAL_CALL_VECTOR);
+        return _PyEval_EvalFrame(tstate, frame, 0);
+    }
+
     size_t total_args = argcount;
     if (kwnames) {
         total_args += PyTuple_GET_SIZE(kwnames);

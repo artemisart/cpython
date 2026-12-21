@@ -35,6 +35,26 @@ class BadStr(str):
 
 class FunctionCalls(unittest.TestCase):
 
+    def test_keyword_argument_slots(self):
+        def f(a, /, b, c=3, *, d=4):
+            return a, b, c, d
+
+        self.assertEqual(f(1, b=2, c=5, d=6), (1, 2, 5, 6))
+        self.assertEqual(f(1, 2, d=6, c=5), (1, 2, 5, 6))
+        self.assertEqual(f(1, b=2), (1, 2, 3, 4))
+        with self.assertRaises(TypeError):
+            f(a=1, b=2, c=3, d=4)
+        with self.assertRaises(TypeError):
+            f(1, 2, b=3, d=4)
+        with self.assertRaises(TypeError):
+            f(1, 2, 3, 4, d=5)
+
+        # A keyword captured by **kwargs does not fill a parameter slot.
+        def g(a, *, b=2, **kwargs):
+            return a, b, kwargs
+
+        self.assertEqual(g(1, c=3), (1, 2, {'c': 3}))
+
     def test_kwargs_order(self):
         # bpo-34320:  **kwargs should preserve order of passed OrderedDict
         od = collections.OrderedDict([('a', 1), ('b', 2)])
@@ -639,6 +659,20 @@ class FastCallTests(unittest.TestCase):
                 args = args + tuple(kwargs.values())
                 result = _testcapi.pyobject_vectorcall(func, args, kwnames)
                 self.check_result(result, expected)
+
+    @unittest.skipIf(_testcapi is None, "requires _testcapi")
+    def test_vectorcall_positional_locals(self):
+        # More arguments than the temporary stack array in _PyEval_Vector.
+        def f(a, b, c, d, e, f, g, h, i, /):
+            if a:
+                local = i
+            return a, b, c, d, e, f, g, h, local
+
+        args = tuple(object() for _ in range(9))
+        call = _testcapi.pyobject_vectorcall
+        self.assertEqual(call(f, args, None), args)
+        with self.assertRaises(UnboundLocalError):
+            call(f, (None, *args[1:]), None)
 
     def test_fastcall_clearing_dict(self):
         # Test bpo-36907: the point of the test is just checking that this

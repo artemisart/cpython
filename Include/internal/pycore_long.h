@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #include "pycore_bytesobject.h"   // _PyBytesWriter
-#include "pycore_freelist.h"      // _Py_FREELIST_POP()
+#include "pycore_freelist.h"      // _PyFreeList_Pop()
 #include "pycore_object.h"        // _PyObject_Init()
 #include "pycore_runtime.h"       // _Py_SINGLETON()
 #include "pycore_stackref.h"      // _PyStackRef
@@ -117,10 +117,6 @@ PyAPI_DATA(PyObject*) _PyLong_Rshift(PyObject *, int64_t);
 
 // Export for 'math' shared extension
 PyAPI_DATA(PyObject*) _PyLong_Lshift(PyObject *, int64_t);
-
-PyAPI_FUNC(_PyStackRef) _PyCompactLong_Add(PyLongObject *left, PyLongObject *right);
-PyAPI_FUNC(_PyStackRef) _PyCompactLong_Multiply(PyLongObject *left, PyLongObject *right);
-PyAPI_FUNC(_PyStackRef) _PyCompactLong_Subtract(PyLongObject *left, PyLongObject *right);
 
 // Export for 'binascii' shared extension.
 PyAPI_DATA(unsigned char) _PyLong_DigitValue[256];
@@ -359,34 +355,44 @@ _PyLong_IsMediumInt(stwodigits x)
     return x_plus_mask < ((twodigits)PyLong_MASK) + PyLong_BASE;
 }
 
+// Return NULL without setting an exception on allocation failure, so that
+// specialized integer operations can fall back to the generic operation.
 static inline PyObject *
-_PyLong_FromMedium(sdigit x)
+_PyLong_TryFromMedium(struct _Py_freelists *freelists, sdigit x)
 {
     assert(!_PY_IS_SMALL_INT(x));
     assert(_PyLong_IsMediumInt(x));
 
-    PyLongObject *v = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints);
+    PyLongObject *v = (PyLongObject *)_PyFreeList_Pop(&freelists->ints);
     if (v == NULL) {
         v = PyObject_Malloc(sizeof(PyLongObject));
         if (v == NULL) {
-            PyErr_NoMemory();
             return NULL;
         }
         _PyObject_Init((PyObject*)v, &PyLong_Type);
         _PyLong_InitTag(v);
     }
-    digit abs_x = x < 0 ? -x : x;
     _PyLong_SetSignAndDigitCount(v, x < 0 ? -1 : 1, 1);
-    v->long_value.ob_digit[0] = abs_x;
+    v->long_value.ob_digit[0] = (digit)(x < 0 ? -x : x);
     return (PyObject*)v;
 }
 
-// Equivalent to PyLong_FromLong(), but inlined for medium and large values.
 static inline PyObject *
-_PyLong_FromLongNonSmall(long ival)
+_PyLong_FromMedium(PyThreadState *tstate, sdigit x)
 {
+    struct _Py_freelists *freelists = tstate != NULL
+        ? _PyThreadState_GetFreelists(tstate) : _Py_freelists_GET();
+    PyObject *res = _PyLong_TryFromMedium(freelists, x);
+    return res != NULL ? res : PyErr_NoMemory();
+}
+
+// The caller has already ruled out cached small integers.
+static inline PyObject *
+_PyLong_FromLongNonSmall(PyThreadState *tstate, long ival)
+{
+    assert(!_PY_IS_SMALL_INT(ival));
     if (_PyLong_IsMediumInt(ival)) {
-        return _PyLong_FromMedium((sdigit)ival);
+        return _PyLong_FromMedium(tstate, (sdigit)ival);
     }
     return _PyLong_FromLarge(ival);
 }
@@ -398,7 +404,7 @@ _PyLong_FromLongFast(long ival)
     if (_PY_IS_SMALL_INT(ival)) {
         return (PyObject *)&_PyLong_SMALL_INTS[_PY_NSMALLNEGINTS + ival];
     }
-    return _PyLong_FromLongNonSmall(ival);
+    return _PyLong_FromLongNonSmall(NULL, ival);
 }
 
 // Return a borrowed stack reference to a cached small int.
@@ -408,6 +414,48 @@ _PyLong_SmallIntStackRef(long ival)
     assert(_PY_IS_SMALL_INT(ival));
     PyObject *res = (PyObject *)&_PyLong_SMALL_INTS[_PY_NSMALLNEGINTS + ival];
     return PyStackRef_FromPyObjectBorrow(res);
+}
+
+// Return PyStackRef_NULL without raising on overflow or allocation failure.
+static inline _PyStackRef
+_PyLong_TryFromCompact(PyThreadState *tstate, stwodigits x)
+{
+    if (_PY_IS_SMALL_INT(x)) {
+        return _PyLong_SmallIntStackRef((long)x);
+    }
+    if (!_PyLong_IsMediumInt(x)) {
+        return PyStackRef_NULL;
+    }
+    PyObject *res = _PyLong_TryFromMedium(_PyThreadState_GetFreelists(tstate),
+                                          (sdigit)x);
+    if (res == NULL) {
+        return PyStackRef_NULL;
+    }
+    return PyStackRef_FromPyObjectStealMortal(res);
+}
+
+static inline _PyStackRef
+_PyCompactLong_Add(PyThreadState *tstate, PyLongObject *a, PyLongObject *b)
+{
+    assert(_PyLong_BothAreCompact(a, b));
+    stwodigits v = _PyLong_CompactValue(a) + _PyLong_CompactValue(b);
+    return _PyLong_TryFromCompact(tstate, v);
+}
+
+static inline _PyStackRef
+_PyCompactLong_Subtract(PyThreadState *tstate, PyLongObject *a, PyLongObject *b)
+{
+    assert(_PyLong_BothAreCompact(a, b));
+    stwodigits v = _PyLong_CompactValue(a) - _PyLong_CompactValue(b);
+    return _PyLong_TryFromCompact(tstate, v);
+}
+
+static inline _PyStackRef
+_PyCompactLong_Multiply(PyThreadState *tstate, PyLongObject *a, PyLongObject *b)
+{
+    assert(_PyLong_BothAreCompact(a, b));
+    stwodigits v = (stwodigits)_PyLong_CompactValue(a) * _PyLong_CompactValue(b);
+    return _PyLong_TryFromCompact(tstate, v);
 }
 
 #ifdef __cplusplus

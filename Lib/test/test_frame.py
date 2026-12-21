@@ -955,6 +955,28 @@ class TestIncompleteFrameAreInvisible(unittest.TestCase):
         assert_python_ok("-c", code)
 
     @support.cpython_only
+    def test_reentrant_frame_teardown(self):
+        def recurse(n):
+            if n:
+                return 1 + recurse(n - 1)
+            return 0
+
+        results = []
+
+        class Local:
+            def __del__(self):
+                # Grow and shrink the data stack while the returning frame
+                # still owns its locals. Its slots must not be reused yet.
+                results.append(recurse(200))
+
+        def f():
+            first = Local()
+            second = Local()
+
+        f()
+        self.assertEqual(results, [200, 200])
+
+    @support.cpython_only
     @threading_helper.requires_working_threading()
     def test_sneaky_frame_object_teardown(self):
 

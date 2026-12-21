@@ -288,36 +288,9 @@ _PyLong_FromSTwoDigits(stwodigits x)
     }
     assert(x != 0);
     if (_PyLong_IsMediumInt(x)) {
-        return (PyLongObject*)_PyLong_FromMedium((sdigit)x);
+        return (PyLongObject*)_PyLong_FromMedium(NULL, (sdigit)x);
     }
     return (PyLongObject*)_PyLong_FromLarge(x);
-}
-
-/* Create a new medium int object from a medium int.
- * Do not raise. Return NULL if not medium or can't allocate. */
-static inline _PyStackRef
-medium_from_stwodigits(stwodigits x)
-{
-    if (IS_SMALL_INT(x)) {
-        return PyStackRef_FromPyObjectBorrow(get_small_int((sdigit)x));
-    }
-    assert(x != 0);
-    if(!_PyLong_IsMediumInt(x)) {
-        return PyStackRef_NULL;
-    }
-    PyLongObject *v = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints);
-    if (v == NULL) {
-        v = PyObject_Malloc(sizeof(PyLongObject));
-        if (v == NULL) {
-            return PyStackRef_NULL;
-        }
-        _PyObject_Init((PyObject*)v, &PyLong_Type);
-        _PyLong_InitTag(v);
-    }
-    digit abs_x = x < 0 ? (digit)(-x) : (digit)x;
-    _PyLong_SetSignAndDigitCount(v, x<0?-1:1, 1);
-    v->long_value.ob_digit[0] = abs_x;
-    return PyStackRef_FromPyObjectStealMortal((PyObject *)v);
 }
 
 
@@ -345,7 +318,7 @@ _PyLong_Negate(PyLongObject **x_p)
             return get_small_int((sdigit)(ival));                                   \
         }                                                                           \
         if (-(INT_TYPE)PyLong_MASK <= (ival) && (ival) <= (INT_TYPE)PyLong_MASK) {  \
-            return _PyLong_FromMedium((sdigit)(ival));                              \
+            return _PyLong_FromMedium(NULL, (sdigit)(ival));                        \
         }                                                                           \
         UINT_TYPE abs_ival = (ival) < 0 ? 0U-(UINT_TYPE)(ival) : (UINT_TYPE)(ival); \
         /* Do shift in two steps to avoid possible undefined behavior. */           \
@@ -387,7 +360,7 @@ PyLong_FromLong(long ival)
             return get_small_int((sdigit)(ival)); \
         } \
         if ((ival) <= PyLong_MASK) { \
-            return _PyLong_FromMedium((sdigit)(ival)); \
+            return _PyLong_FromMedium(NULL, (sdigit)(ival)); \
         } \
         /* Do shift in two steps to avoid possible undefined behavior. */ \
         INT_TYPE t = (ival) >> PyLong_SHIFT >> PyLong_SHIFT; \
@@ -3977,14 +3950,6 @@ long_add(PyLongObject *a, PyLongObject *b)
     return z;
 }
 
-_PyStackRef
-_PyCompactLong_Add(PyLongObject *a, PyLongObject *b)
-{
-    assert(_PyLong_BothAreCompact(a, b));
-    stwodigits v = medium_value(a) + medium_value(b);
-    return medium_from_stwodigits(v);
-}
-
 static PyObject *
 long_add_method(PyObject *a, PyObject *b)
 {
@@ -4020,14 +3985,6 @@ long_sub(PyLongObject *a, PyLongObject *b)
             z = x_sub(a, b);
     }
     return z;
-}
-
-_PyStackRef
-_PyCompactLong_Subtract(PyLongObject *a, PyLongObject *b)
-{
-    assert(_PyLong_BothAreCompact(a, b));
-    stwodigits v = medium_value(a) - medium_value(b);
-    return medium_from_stwodigits(v);
 }
 
 static PyObject *
@@ -4473,16 +4430,6 @@ long_mul(PyLongObject *a, PyLongObject *b)
         _PyLong_Negate(&z);
     }
     return z;
-}
-
-/* This function returns NULL if the result is not compact,
- * or if it fails to allocate, but never raises */
-_PyStackRef
-_PyCompactLong_Multiply(PyLongObject *a, PyLongObject *b)
-{
-    assert(_PyLong_BothAreCompact(a, b));
-    stwodigits v = medium_value(a) * medium_value(b);
-    return medium_from_stwodigits(v);
 }
 
 static PyObject *

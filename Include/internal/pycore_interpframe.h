@@ -352,6 +352,25 @@ _PyFrame_GetFrameObject(_PyInterpreterFrame *frame)
     return _PyFrame_MakeAndSetFrameObject(frame);
 }
 
+static inline void
+_PyFrame_ClearLocalsFast(_PyInterpreterFrame *frame)
+{
+    assert(frame->stackpointer != NULL);
+    _PyStackRef *sp = frame->stackpointer;
+    _PyStackRef *locals = frame->localsplus;
+    // Hide the stack before closing references, which can run finalizers.
+    frame->stackpointer = locals;
+#ifdef __clang__
+    // Keep this loop compact when inlined into multiple interpreter handlers.
+#  pragma clang loop unroll(disable)
+#endif
+    while (sp > locals) {
+        sp--;
+        PyStackRef_XCLOSE(*sp);
+    }
+    Py_CLEAR(frame->f_locals);
+}
+
 // Exported for external JIT support
 PyAPI_FUNC(void)
 _PyFrame_ClearLocals(_PyInterpreterFrame *frame);
@@ -394,6 +413,21 @@ _PyThreadState_HasStackSpace(PyThreadState *tstate, int size)
 // Exported for external JIT support
 PyAPI_FUNC(_PyInterpreterFrame *)
 _PyThreadState_PushFrame(PyThreadState *tstate, size_t size);
+
+// Pop a frame if doing so does not require switching stack chunks.
+static inline bool
+_PyThreadState_TryPopFrame(PyThreadState *tstate, _PyInterpreterFrame *frame)
+{
+    assert(tstate->datastack_chunk);
+    PyObject **base = (PyObject **)frame;
+    if (base == &tstate->datastack_chunk->data[0]) {
+        return false;
+    }
+    assert(tstate->datastack_top);
+    assert(tstate->datastack_top >= base);
+    tstate->datastack_top = base;
+    return true;
+}
 
 PyAPI_FUNC(void) _PyThreadState_PopFrame(PyThreadState *tstate, _PyInterpreterFrame *frame);
 
