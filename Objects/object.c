@@ -1117,7 +1117,7 @@ do_richcompare(PyThreadState *tstate, PyObject *v, PyObject *w, int op)
 PyObject *
 PyObject_RichCompare(PyObject *v, PyObject *w, int op)
 {
-    PyThreadState *tstate = _PyThreadState_GET();
+    PyThreadState *tstate = _PyThreadState_GET_ATTACHED();
 
     assert(Py_LT <= op && op <= Py_GE);
     if (v == NULL || w == NULL) {
@@ -3422,7 +3422,7 @@ py_dealloc(PyObject *op)
     PyThreadState *tstate = NULL;
     intptr_t margin = 0;
     if (gc_flag) {
-        tstate = _PyThreadState_GET();
+        tstate = _PyThreadState_GET_ATTACHED();
         margin = _Py_RecursionLimit_GetMargin(tstate);
 #ifdef _Py_TRASHCAN_UNWIND_LIMIT
         if (TRASH_NESTING(tstate) >= _Py_TRASHCAN_UNWIND_LIMIT) {

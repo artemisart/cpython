@@ -9,6 +9,7 @@ extern "C" {
 #endif
 
 #include "pycore_pythonrun.h"     // _PyOS_STACK_MARGIN_SHIFT
+#include "pycore_runtime_structs.h" // struct pyruntimestate
 #include "pycore_typedefs.h"      // _PyRuntimeState
 #include "pycore_tstate.h"
 
@@ -122,6 +123,54 @@ _PyThreadState_GET(void)
 #endif
 }
 
+// On macOS, each access to a thread-local variable is a function call.
+// While the main interpreter is the only one, there is a single GIL, so
+// frequently used code can find the current interpreter and the attached
+// thread state in global variables instead.
+#if defined(__APPLE__) && !defined(Py_BUILD_CORE_MODULE) \
+    && !defined(Py_GIL_DISABLED) && !defined(Py_DEBUG)
+#  define _Py_AVOID_TLS 1
+
+// Declared in pycore_runtime.h, which can't be included here.
+PyAPI_DATA(struct pyruntimestate) _PyRuntime;
+
+// Not inlined, because compilers would access the thread-local variable
+// unconditionally to avoid a branch.
+extern PyInterpreterState* _PyInterpreterState_GetFromTLS(void);
+extern PyThreadState* _PyThreadState_GetFromTLS(void);
+
+static inline int
+_PyInterpreterState_IsOnlyMain(void)
+{
+    // New interpreters are added at the head of the list.
+    return _Py_atomic_load_ptr_relaxed(&_PyRuntime.interpreters.head)
+           == &_PyRuntime._main_interpreter;
+}
+#else
+#  define _Py_AVOID_TLS 0
+#endif
+
+/* Like _PyThreadState_GET(), but the current thread must have an attached
+   thread state: the result is undefined otherwise. */
+static inline PyThreadState*
+_PyThreadState_GET_ATTACHED(void)
+{
+#if _Py_AVOID_TLS
+    if (_PyInterpreterState_IsOnlyMain()) {
+        // The attached thread holds the GIL. This is NULL before the GIL is
+        // created and after it is destroyed.
+        PyThreadState *tstate = (PyThreadState *)_Py_atomic_load_ptr_relaxed(
+            &_PyRuntime._main_interpreter._gil.last_holder);
+        if (tstate != NULL) {
+            return tstate;
+        }
+    }
+    return _PyThreadState_GetFromTLS();
+#else
+    return _PyThreadState_GET();
+#endif
+}
+
 static inline int
 _PyThreadState_IsAttached(PyThreadState *tstate)
 {
@@ -228,7 +277,14 @@ static inline PyInterpreterState* _PyInterpreterState_GET(void) {
     _Py_EnsureTstateNotNULL(tstate);
 #endif
 #if !defined(Py_BUILD_CORE_MODULE)
+#  if _Py_AVOID_TLS
+    if (_PyInterpreterState_IsOnlyMain()) {
+        return &_PyRuntime._main_interpreter;
+    }
+    return _PyInterpreterState_GetFromTLS();
+#  else
     return _Py_tss_interp;
+#  endif
 #else
     return _PyThreadState_GET()->interp;
 #endif

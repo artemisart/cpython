@@ -162,7 +162,7 @@ _PyObject_CallNoArgsTstate(PyThreadState *tstate, PyObject *func) {
 static inline PyObject *
 _PyObject_CallNoArgs(PyObject *func) {
     EVAL_CALL_STAT_INC_IF_FUNCTION(EVAL_CALL_API, func);
-    PyThreadState *tstate = _PyThreadState_GET();
+    PyThreadState *tstate = _PyThreadState_GET_ATTACHED();
     return _PyObject_VectorcallTstate(tstate, func, NULL, 0, NULL);
 }
 

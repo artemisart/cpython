@@ -236,7 +236,7 @@ static inline int _Py_EnterRecursiveCallTstate(PyThreadState *tstate,
 }
 
 static inline int _Py_EnterRecursiveCall(const char *where) {
-    PyThreadState *tstate = _PyThreadState_GET();
+    PyThreadState *tstate = _PyThreadState_GET_ATTACHED();
     return _Py_EnterRecursiveCallTstate(tstate, where);
 }
 

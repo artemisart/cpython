@@ -2038,7 +2038,7 @@ _PyObject_GC_Link(PyObject *op)
     // gc must be correctly aligned
     _PyObject_ASSERT(op, ((uintptr_t)gc & (sizeof(uintptr_t)-1)) == 0);
 
-    PyThreadState *tstate = _PyThreadState_GET();
+    PyThreadState *tstate = _PyThreadState_GET_ATTACHED();
     GCState *gcstate = &tstate->interp->gc;
     gc->_gc_next = 0;
     gc->_gc_prev = 0;
@@ -2066,7 +2066,7 @@ _Py_RunGC(PyThreadState *tstate)
 static PyObject *
 gc_alloc(PyTypeObject *tp, size_t basicsize, size_t presize)
 {
-    PyThreadState *tstate = _PyThreadState_GET();
+    PyThreadState *tstate = _PyThreadState_GET_ATTACHED();
     if (basicsize > (size_t)PY_SSIZE_T_MAX - presize) {
         return _PyErr_NoMemory(tstate);
     }

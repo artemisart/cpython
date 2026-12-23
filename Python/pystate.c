@@ -1482,6 +1482,23 @@ _PyInterpreterState_RequireIDRef(PyInterpreterState *interp, int required)
 }
 
 
+#if _Py_AVOID_TLS
+// Slow paths of _PyInterpreterState_GET() and _PyThreadState_GET_ATTACHED()
+
+Py_NO_INLINE PyInterpreterState *
+_PyInterpreterState_GetFromTLS(void)
+{
+    return _Py_tss_interp;
+}
+
+Py_NO_INLINE PyThreadState *
+_PyThreadState_GetFromTLS(void)
+{
+    return _PyThreadState_GET();
+}
+#endif
+
+
 //-----------------------------
 // look up an interpreter state
 //-----------------------------

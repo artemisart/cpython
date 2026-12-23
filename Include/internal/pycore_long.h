@@ -418,7 +418,7 @@ _PyLong_FromLongFast(long ival)
     if (_PY_IS_SMALL_INT(ival)) {
         return (PyObject *)&_PyLong_SMALL_INTS[_PY_NSMALLNEGINTS + ival];
     }
-    return _PyLong_FromLongNonSmall(_PyThreadState_GET(), ival);
+    return _PyLong_FromLongNonSmall(_PyThreadState_GET_ATTACHED(), ival);
 }
 
 // Return a borrowed stack reference to a cached small int.
