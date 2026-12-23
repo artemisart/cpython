@@ -69,6 +69,47 @@ class TestContains(unittest.TestCase):
 
         self.assertNotIn(Deviant1(), Deviant1.aList)
 
+    def test_simple_items(self):
+        # int and str items are compared without a full rich comparison
+        class IntSubclass(int):
+            def __eq__(self, other):
+                return False
+            __hash__ = int.__hash__
+
+        class StrSubclass(str):
+            def __eq__(self, other):
+                return False
+            __hash__ = str.__hash__
+
+        big = 1 << 100
+        word = 'spam' * 10
+        items = [None, 1.0, 300, -300, big, word, 'caf\xe9', '\u20ac', b'x']
+        for cls in list, tuple:
+            with self.subTest(cls=cls):
+                container = cls(items)
+                for el in (300, 300.0, -300, 1, True, big, word, 'caf\xe9',
+                           '\u20ac', b'x', None):
+                    self.assertIn(el, container)
+                    # Try to use a distinct object.
+                    if type(el) in (int, str):
+                        self.assertIn(eval(repr(el)), container)
+                for el in 301, big + 1, -big, word + 's', 'cafe', '', b'y', ():
+                    self.assertNotIn(el, container)
+                self.assertNotIn(300, cls([IntSubclass(300)]))
+                self.assertNotIn(IntSubclass(300), cls([300]))
+                self.assertNotIn('x', cls([StrSubclass('x')]))
+                self.assertNotIn(StrSubclass('x'), cls(['x']))
+
+    def test_list_modified_after_simple_items(self):
+        class Clear:
+            def __eq__(self, other):
+                container.clear()
+                return False
+
+        container = [1000, 'a', Clear(), 1000, 'b']
+        self.assertNotIn(2000, container)
+        self.assertEqual(container, [])
+
     def test_nonreflexive(self):
         # containment and equality tests involving elements that are
         # not necessarily equal to themselves

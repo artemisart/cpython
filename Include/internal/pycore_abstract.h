@@ -8,6 +8,35 @@ extern "C" {
 #  error "this header requires Py_BUILD_CORE define"
 #endif
 
+#include "pycore_long.h"          // _PyLong_CompactValue()
+#include "pycore_unicodeobject.h" // _PyUnicode_Equal()
+
+// Compare two objects for equality without running arbitrary code. Return
+// 1 if they are equal, 0 if they are not, or -1 if this is not known without
+// calling PyObject_RichCompare().
+static inline int
+_PyObject_TryEqual(PyObject *v, PyObject *w)
+{
+    if (v == w) {
+        return 1;
+    }
+    // PyObject_RichCompare() reports an error if an argument is NULL.
+    if (v == NULL || w == NULL || Py_TYPE(v) != Py_TYPE(w)) {
+        return -1;
+    }
+    if (PyLong_CheckExact(v)) {
+        PyLongObject *a = (PyLongObject *)v;
+        PyLongObject *b = (PyLongObject *)w;
+        if (_PyLong_BothAreCompact(a, b)) {
+            return _PyLong_CompactValue(a) == _PyLong_CompactValue(b);
+        }
+    }
+    else if (PyUnicode_CheckExact(v)) {
+        return _PyUnicode_Equal(v, w);
+    }
+    return -1;
+}
+
 // Fast inlined version of PyIndex_Check()
 static inline int
 _PyIndex_Check(PyObject *obj)

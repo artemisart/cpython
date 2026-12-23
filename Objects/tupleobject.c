@@ -439,7 +439,11 @@ tuple_contains(PyObject *self, PyObject *el)
     PyTupleObject *a = _PyTuple_CAST(self);
     int cmp = 0;
     for (Py_ssize_t i = 0; cmp == 0 && i < Py_SIZE(a); ++i) {
-        cmp = PyObject_RichCompareBool(PyTuple_GET_ITEM(a, i), el, Py_EQ);
+        PyObject *item = PyTuple_GET_ITEM(a, i);
+        cmp = _PyObject_TryEqual(item, el);
+        if (cmp < 0) {
+            cmp = PyObject_RichCompareBool(item, el, Py_EQ);
+        }
     }
     return cmp;
 }
@@ -775,8 +779,12 @@ tuple_richcompare(PyObject *v, PyObject *w, int op)
      * vlen and wlen across the comparison calls.
      */
     for (i = 0; i < vlen && i < wlen; i++) {
-        int k = PyObject_RichCompareBool(vt->ob_item[i],
-                                         wt->ob_item[i], Py_EQ);
+        PyObject *vitem = vt->ob_item[i];
+        PyObject *witem = wt->ob_item[i];
+        int k = _PyObject_TryEqual(vitem, witem);
+        if (k < 0) {
+            k = PyObject_RichCompareBool(vitem, witem, Py_EQ);
+        }
         if (k < 0)
             return NULL;
         if (!k)

@@ -755,6 +755,19 @@ list_contains(PyObject *aa, PyObject *el)
 {
 
     for (Py_ssize_t i = 0; ; i++) {
+#ifndef Py_GIL_DISABLED
+        // Skip simple items without creating references to them.
+        PyListObject *a = (PyListObject *)aa;
+        for (; i < PyList_GET_SIZE(a); i++) {
+            int equal = _PyObject_TryEqual(a->ob_item[i], el);
+            if (equal > 0) {
+                return 1;
+            }
+            if (equal < 0) {
+                break;
+            }
+        }
+#endif
         PyObject *item = list_get_item_ref((PyListObject *)aa, i);
         if (item == NULL) {
             // out-of-bounds
