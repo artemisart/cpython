@@ -499,8 +499,15 @@ adaptive_counter_backoff(_Py_BackoffCounter counter) {
 typedef int (*binaryopguardfunc)(PyObject *lhs, PyObject *rhs);
 typedef PyObject *(*binaryopactionfunc)(PyObject *lhs, PyObject *rhs);
 
+enum {
+    _PyBinOpInlineNone = 0,
+    _PyBinOpInlineCompactLongBitwise,
+    _PyBinOpInlineFloatCompactLong,
+    _PyBinOpInlineCompactLongFloat,
+};
+
 typedef struct {
-    int oparg;
+    int nb_oparg;
     binaryopguardfunc guard;
     binaryopactionfunc action;
     /* Static type of the result, or NULL if unknown. Used by the tier 2
@@ -515,6 +522,9 @@ typedef struct {
        types are already known. NULL means unknown/don't eliminate. */
     PyTypeObject *lhs_type;
     PyTypeObject *rhs_type;
+    /* Nonzero if the interpreter has an inline fast path for this
+       specialization. */
+    uint8_t inline_kind;
 } _PyBinaryOpSpecializationDescr;
 
 /* Comparison bit masks. */

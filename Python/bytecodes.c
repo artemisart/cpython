@@ -157,8 +157,10 @@ dummy_func(
         macro(NOT_TAKEN) = NOP;
 
         op(_CHECK_PERIODIC, (--)) {
-            int err = check_periodics(tstate);
-            ERROR_IF(err != 0);
+            if (check_periodics_needed(tstate)) {
+                int err = check_periodics(tstate);
+                ERROR_IF(err != 0);
+            }
         }
 
         replaced op(_CHECK_PERIODIC_AT_END, (--)) {
@@ -619,6 +621,7 @@ dummy_func(
             BINARY_OP_MULTIPLY_INT,
             BINARY_OP_ADD_INT,
             BINARY_OP_SUBTRACT_INT,
+            BINARY_OP_RSHIFT_INT,
             BINARY_OP_MULTIPLY_FLOAT,
             BINARY_OP_ADD_FLOAT,
             BINARY_OP_SUBTRACT_FLOAT,
@@ -644,6 +647,11 @@ dummy_func(
             EXIT_IF(!_PyLong_CheckExactAndCompact(value_o));
         }
 
+        op(_GUARD_NOS_EXACT_INT, (left, unused -- left, unused)) {
+            PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
+            EXIT_IF(!PyLong_CheckExact(left_o));
+        }
+
         op(_GUARD_TOS_EXACT_INT, (value -- value)) {
             PyObject *value_o = PyStackRef_AsPyObjectBorrow(value);
             EXIT_IF(!PyLong_CheckExact(value_o));
@@ -666,11 +674,12 @@ dummy_func(
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(PyLong_CheckExact(left_o));
             assert(PyLong_CheckExact(right_o));
-            assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
 
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Multiply(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
-            EXIT_IF(PyStackRef_IsNull(res));
+            res = _PyLong_MultiplyFast(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+            if (PyStackRef_IsNull(res)) {
+                ERROR_NO_POP();
+            }
             l = left;
             r = right;
             INPUTS_DEAD();
@@ -681,11 +690,12 @@ dummy_func(
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(PyLong_CheckExact(left_o));
             assert(PyLong_CheckExact(right_o));
-            assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
 
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Add(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
-            EXIT_IF(PyStackRef_IsNull(res));
+            res = _PyLong_AddFast(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+            if (PyStackRef_IsNull(res)) {
+                ERROR_NO_POP();
+            }
             l = left;
             r = right;
             INPUTS_DEAD();
@@ -696,24 +706,44 @@ dummy_func(
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(PyLong_CheckExact(left_o));
             assert(PyLong_CheckExact(right_o));
-            assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
 
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Subtract(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
-            EXIT_IF(PyStackRef_IsNull(res));
+            res = _PyLong_SubtractFast(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+            if (PyStackRef_IsNull(res)) {
+                ERROR_NO_POP();
+            }
+            l = left;
+            r = right;
+            INPUTS_DEAD();
+        }
+
+        pure op(_BINARY_OP_RSHIFT_INT, (left, right -- res, l, r)) {
+            PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
+            PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
+            assert(PyLong_CheckExact(left_o));
+            assert(PyLong_CheckExact(right_o));
+
+            STAT_INC(BINARY_OP, hit);
+            res = _PyLong_RshiftFast(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+            if (PyStackRef_IsNull(res)) {
+                ERROR_NO_POP();
+            }
             l = left;
             r = right;
             INPUTS_DEAD();
         }
 
         macro(BINARY_OP_MULTIPLY_INT) =
-            _GUARD_TOS_INT + _GUARD_NOS_INT + unused/5 + _BINARY_OP_MULTIPLY_INT + _POP_TOP_INT + _POP_TOP_INT;
+            _GUARD_TOS_EXACT_INT + _GUARD_NOS_EXACT_INT + unused/5 + _BINARY_OP_MULTIPLY_INT + _POP_TOP_INT + _POP_TOP_INT;
 
         macro(BINARY_OP_ADD_INT) =
-            _GUARD_TOS_INT + _GUARD_NOS_INT + unused/5 + _BINARY_OP_ADD_INT + _POP_TOP_INT + _POP_TOP_INT;
+            _GUARD_TOS_EXACT_INT + _GUARD_NOS_EXACT_INT + unused/5 + _BINARY_OP_ADD_INT + _POP_TOP_INT + _POP_TOP_INT;
 
         macro(BINARY_OP_SUBTRACT_INT) =
-            _GUARD_TOS_INT + _GUARD_NOS_INT + unused/5 + _BINARY_OP_SUBTRACT_INT + _POP_TOP_INT + _POP_TOP_INT;
+            _GUARD_TOS_EXACT_INT + _GUARD_NOS_EXACT_INT + unused/5 + _BINARY_OP_SUBTRACT_INT + _POP_TOP_INT + _POP_TOP_INT;
+
+        macro(BINARY_OP_RSHIFT_INT) =
+            _GUARD_TOS_EXACT_INT + _GUARD_NOS_EXACT_INT + unused/5 + _BINARY_OP_RSHIFT_INT + _POP_TOP_INT + _POP_TOP_INT;
 
         // Inplace compact int ops: mutate the uniquely-referenced operand
         // when possible. The op handles decref of TARGET internally so
@@ -1037,13 +1067,38 @@ dummy_func(
             _PyBinaryOpSpecializationDescr *d = (_PyBinaryOpSpecializationDescr*)descr;
             assert(INLINE_CACHE_ENTRIES_BINARY_OP == 5);
             assert(d != NULL);
-            int match = (d->guard != NULL)
-                ? d->guard(left_o, right_o)
-                : (Py_TYPE(left_o) == d->lhs_type && Py_TYPE(right_o) == d->rhs_type);
+            int match;
+            if (d->inline_kind == _PyBinOpInlineCompactLongBitwise) {
+                match = _PyLong_CheckExactAndCompact(left_o) &&
+                        _PyLong_CheckExactAndCompact(right_o);
+            }
+            else if (d->inline_kind == _PyBinOpInlineFloatCompactLong) {
+                match = (PyFloat_CheckExact(left_o) &&
+                         !Py_IS_NAN(PyFloat_AS_DOUBLE(left_o)) &&
+                         _PyLong_CheckExactAndCompact(right_o));
+                if (match && (d->nb_oparg == NB_TRUE_DIVIDE ||
+                              d->nb_oparg == NB_INPLACE_TRUE_DIVIDE)) {
+                    match = !_PyLong_IsZero((PyLongObject *)right_o);
+                }
+            }
+            else if (d->inline_kind == _PyBinOpInlineCompactLongFloat) {
+                match = (_PyLong_CheckExactAndCompact(left_o) &&
+                         PyFloat_CheckExact(right_o) &&
+                         !Py_IS_NAN(PyFloat_AS_DOUBLE(right_o)));
+                if (match && (d->nb_oparg == NB_TRUE_DIVIDE ||
+                              d->nb_oparg == NB_INPLACE_TRUE_DIVIDE)) {
+                    match = PyFloat_AS_DOUBLE(right_o) != 0.0;
+                }
+            }
+            else {
+                match = (d->guard != NULL)
+                    ? d->guard(left_o, right_o)
+                    : (Py_TYPE(left_o) == d->lhs_type && Py_TYPE(right_o) == d->rhs_type);
+            }
             EXIT_IF(!match);
         }
 
-       op(_BINARY_OP_EXTEND, (descr/4, left, right -- res, l, r)) {
+       op(_BINARY_OP_EXTEND, (descr/4, left, right -- res)) {
             PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(INLINE_CACHE_ENTRIES_BINARY_OP == 5);
@@ -1051,27 +1106,98 @@ dummy_func(
 
             STAT_INC(BINARY_OP, hit);
 
-            PyObject *res_o = d->action(left_o, right_o);
-            if (res_o == NULL) {
-                ERROR_NO_POP();
+            if (d->inline_kind == _PyBinOpInlineCompactLongBitwise) {
+                Py_ssize_t lv = _PyLong_CompactValue((PyLongObject *)left_o);
+                Py_ssize_t rv = _PyLong_CompactValue((PyLongObject *)right_o);
+                int op = d->nb_oparg;
+                Py_ssize_t val;
+                if (op == NB_OR || op == NB_INPLACE_OR) {
+                    val = lv | rv;
+                }
+                else if (op == NB_AND || op == NB_INPLACE_AND) {
+                    val = lv & rv;
+                }
+                else {
+                    assert(op == NB_XOR || op == NB_INPLACE_XOR);
+                    val = lv ^ rv;
+                }
+                _PyStackRef res_ref = _PyLong_TryFromSTwoDigits(tstate, val);
+                if (PyStackRef_IsNull(res_ref)) {
+                    ERROR_NO_POP();
+                }
+                PyStackRef_CLOSE_SPECIALIZED(left, _PyLong_ExactDealloc);
+                PyStackRef_CLOSE_SPECIALIZED(right, _PyLong_ExactDealloc);
+                res = res_ref;
             }
-            assert(d->result_type == NULL || Py_TYPE(res_o) == d->result_type);
-            assert(!d->result_unique || Py_REFCNT(res_o) == 1 || _Py_IsImmortal(res_o));
-            // The JIT and tier 2 optimizer assume that float results from
-            // binary operations are always uniquely referenced (refcount == 1).
-            // If this assertion fails, update the optimizer to stop marking
-            // float results as unique in optimizer_bytecodes.c.
-            assert(!PyFloat_CheckExact(res_o) || Py_REFCNT(res_o) == 1);
+            else if (d->inline_kind == _PyBinOpInlineFloatCompactLong ||
+                     d->inline_kind == _PyBinOpInlineCompactLongFloat) {
+                bool float_lhs = (d->inline_kind == _PyBinOpInlineFloatCompactLong);
+                double float_val = float_lhs
+                    ? PyFloat_AS_DOUBLE(left_o)
+                    : PyFloat_AS_DOUBLE(right_o);
+                Py_ssize_t int_val = _PyLong_CompactValue(
+                    (PyLongObject *)(float_lhs ? right_o : left_o));
+                int op = d->nb_oparg;
+                double dres;
+                if (op == NB_ADD || op == NB_INPLACE_ADD) {
+                    dres = float_lhs
+                        ? float_val + int_val
+                        : int_val + float_val;
+                }
+                else if (op == NB_SUBTRACT || op == NB_INPLACE_SUBTRACT) {
+                    dres = float_lhs
+                        ? float_val - int_val
+                        : int_val - float_val;
+                }
+                else if (op == NB_MULTIPLY || op == NB_INPLACE_MULTIPLY) {
+                    dres = float_lhs
+                        ? float_val * int_val
+                        : int_val * float_val;
+                }
+                else {
+                    assert(op == NB_TRUE_DIVIDE ||
+                           op == NB_INPLACE_TRUE_DIVIDE);
+                    dres = float_lhs
+                        ? float_val / int_val
+                        : int_val / float_val;
+                }
+                PyObject *res_o = _PyFloat_FromDouble(tstate, dres);
+                if (res_o == NULL) {
+                    ERROR_NO_POP();
+                }
+                assert(!PyFloat_CheckExact(res_o) || Py_REFCNT(res_o) == 1);
+                if (float_lhs) {
+                    PyStackRef_CLOSE_SPECIALIZED(left, _PyFloat_ExactDealloc);
+                    PyStackRef_CLOSE_SPECIALIZED(right, _PyLong_ExactDealloc);
+                }
+                else {
+                    PyStackRef_CLOSE_SPECIALIZED(left, _PyLong_ExactDealloc);
+                    PyStackRef_CLOSE_SPECIALIZED(right, _PyFloat_ExactDealloc);
+                }
+                res = PyStackRef_FromPyObjectSteal(res_o);
+            }
+            else {
+                PyObject *res_o = d->action(left_o, right_o);
+                if (res_o == NULL) {
+                    ERROR_NO_POP();
+                }
+                assert(d->result_type == NULL || Py_TYPE(res_o) == d->result_type);
+                assert(!d->result_unique || Py_REFCNT(res_o) == 1 || _Py_IsImmortal(res_o));
+                // The JIT and tier 2 optimizer assume that float results from
+                // binary operations are always uniquely referenced (refcount == 1).
+                // If this assertion fails, update the optimizer to stop marking
+                // float results as unique in optimizer_bytecodes.c.
+                assert(!PyFloat_CheckExact(res_o) || Py_REFCNT(res_o) == 1);
 
-            res = PyStackRef_FromPyObjectSteal(res_o);
-            l = left;
-            r = right;
-            DEAD(left);
-            DEAD(right);
+                _PyStackRef res_ref = PyStackRef_FromPyObjectSteal(res_o);
+                PyStackRef_CLOSE(right);
+                PyStackRef_CLOSE(left);
+                res = res_ref;
+            }
         }
 
         macro(BINARY_OP_EXTEND) =
-            unused/1 + _GUARD_BINARY_OP_EXTEND + rewind/-4 + _BINARY_OP_EXTEND + POP_TOP + POP_TOP;
+            unused/1 + _GUARD_BINARY_OP_EXTEND + rewind/-4 + _BINARY_OP_EXTEND;
 
         macro(BINARY_OP_INPLACE_ADD_UNICODE) =
             _GUARD_TOS_UNICODE + _GUARD_NOS_UNICODE + unused/5 + _BINARY_OP_INPLACE_ADD_UNICODE;
@@ -1150,15 +1276,20 @@ dummy_func(
             assert(PyList_CheckExact(list));
 
             Py_ssize_t index = _PyLong_CompactValue((PyLongObject *)sub);
+#ifdef Py_GIL_DISABLED
             if (index < 0) {
                 index += PyList_GET_SIZE(list);
             }
-#ifdef Py_GIL_DISABLED
             PyObject *res_o = _PyList_GetItemRef((PyListObject*)list, index);
             EXIT_IF(res_o == NULL);
             res = PyStackRef_FromPyObjectSteal(res_o);
 #else
-            EXIT_IF(index < 0 || index >= PyList_GET_SIZE(list));
+            Py_ssize_t list_len = PyList_GET_SIZE(list);
+            if ((size_t)index >= (size_t)list_len) {
+                EXIT_IF(index >= 0);
+                index += list_len;
+                EXIT_IF((size_t)index >= (size_t)list_len);
+            }
             PyObject *res_o = PyList_GET_ITEM(list, index);
             assert(res_o != NULL);
             res = PyStackRef_FromPyObjectNew(res_o);
@@ -1287,14 +1418,16 @@ dummy_func(
 
         op(_GUARD_NOS_DICT_SUBSCRIPT, (nos, unused -- nos, unused)) {
             PyObject *o = PyStackRef_AsPyObjectBorrow(nos);
-            DEOPT_IF(!Py_TYPE(o)->tp_as_mapping);
-            DEOPT_IF(Py_TYPE(o)->tp_as_mapping->mp_subscript != _PyDict_Subscript);
+            PyMappingMethods *as_mapping = Py_TYPE(o)->tp_as_mapping;
+            DEOPT_IF(as_mapping == NULL);
+            DEOPT_IF(as_mapping->mp_subscript != _PyDict_Subscript);
         }
 
         op(_GUARD_NOS_DICT_STORE_SUBSCRIPT, (unused, nos, unused -- unused, nos, unused)) {
             PyObject *o = PyStackRef_AsPyObjectBorrow(nos);
-            DEOPT_IF(!Py_TYPE(o)->tp_as_mapping);
-            DEOPT_IF(Py_TYPE(o)->tp_as_mapping->mp_ass_subscript != _PyDict_StoreSubscript);
+            PyMappingMethods *as_mapping = Py_TYPE(o)->tp_as_mapping;
+            DEOPT_IF(as_mapping == NULL);
+            DEOPT_IF(as_mapping->mp_ass_subscript != _PyDict_StoreSubscript);
         }
 
         op(_GUARD_TOS_ANY_DICT, (tos -- tos)) {
@@ -1430,14 +1563,18 @@ dummy_func(
 
             Py_ssize_t index = _PyLong_CompactValue((PyLongObject *)sub);
             DEOPT_IF(!LOCK_OBJECT(list));
-            Py_ssize_t len = PyList_GET_SIZE(list);
-            // Ensure index < len(list)
-            if (index < 0) {
-                index += len;
-            }
-            if (index < 0 || index >= len) {
-                UNLOCK_OBJECT(list);
-                DEOPT_IF(true);
+            Py_ssize_t list_len = PyList_GET_SIZE(list);
+            // Ensure 0 <= index < list_len(list)
+            if ((size_t)index >= (size_t)list_len) {
+                if (index >= 0) {
+                    UNLOCK_OBJECT(list);
+                    DEOPT_IF(true);
+                }
+                index += list_len;
+                if ((size_t)index >= (size_t)list_len) {
+                    UNLOCK_OBJECT(list);
+                    DEOPT_IF(true);
+                }
             }
             STAT_INC(STORE_SUBSCR, hit);
 
@@ -1460,9 +1597,26 @@ dummy_func(
             PyObject *dict = PyStackRef_AsPyObjectBorrow(dict_st);
             assert(Py_TYPE(dict)->tp_as_mapping->mp_ass_subscript == _PyDict_StoreSubscript);
             STAT_INC(STORE_SUBSCR, hit);
-            int err = _PyDict_SetItem_Take2((PyDictObject *)dict,
+            int err;
+            Py_hash_t hash = -1;
+            PyObject *sub_o = PyStackRef_AsPyObjectBorrow(sub);
+            int fast_key = (PyUnicode_CheckExact(sub_o) ||
+                            (PyLong_CheckExact(sub_o) &&
+                             _PyLong_IsCompact((PyLongObject *)sub_o)));
+            if (fast_key && PyAnyDict_CheckExact(dict)) {
+                hash = _PyObject_HashDictKey(sub_o);
+            }
+            if (hash != -1) {
+                err = _PyDict_SetItem_Take2_KnownHash((PyDictObject *)dict,
+                                                      PyStackRef_AsPyObjectSteal(sub),
+                                                      PyStackRef_AsPyObjectSteal(value),
+                                                      hash);
+            }
+            else {
+                err = _PyDict_SetItem_Take2((PyDictObject *)dict,
                                             PyStackRef_AsPyObjectSteal(sub),
                                             PyStackRef_AsPyObjectSteal(value));
+            }
             if (err) {
                 PyStackRef_CLOSE(dict_st);
                 ERROR_IF(1);
@@ -3384,7 +3538,22 @@ dummy_func(
 
             assert(PyAnyDict_CheckExact(right_o));
             STAT_INC(CONTAINS_OP, hit);
-            int res = PyDict_Contains(right_o, left_o);
+            int res;
+            int fast_key = (PyUnicode_CheckExact(left_o) ||
+                            (PyLong_CheckExact(left_o) &&
+                             _PyLong_IsCompact((PyLongObject *)left_o)));
+            if (fast_key) {
+                Py_hash_t hash = _PyObject_HashDictKey(left_o);
+                if (hash != -1) {
+                    res = _PyDict_Contains_KnownHash(right_o, left_o, hash);
+                }
+                else {
+                    res = PyDict_Contains(right_o, left_o);
+                }
+            }
+            else {
+                res = PyDict_Contains(right_o, left_o);
+            }
             if (res < 0) {
                 ERROR_NO_POP();
             }
@@ -4992,19 +5161,45 @@ dummy_func(
             /* len(o) */
             STAT_INC(CALL, hit);
             PyObject *arg_o = PyStackRef_AsPyObjectBorrow(arg);
-            Py_ssize_t len_i = PyObject_Length(arg_o);
-            if (len_i < 0) {
-                ERROR_NO_POP();
+            PyTypeObject *arg_type = Py_TYPE(arg_o);
+            Py_ssize_t len_i;
+            if (arg_type == &PyList_Type) {
+                len_i = PyList_GET_SIZE(arg_o);
             }
-            PyObject *res_o = PyLong_FromSsize_t(len_i);
-            assert((res_o != NULL) ^ (_PyErr_Occurred(tstate) != NULL));
-            if (res_o == NULL) {
-                ERROR_NO_POP();
+            else if (arg_type == &PyUnicode_Type) {
+                len_i = PyUnicode_GET_LENGTH(arg_o);
+            }
+            else if (arg_type == &PyTuple_Type) {
+                len_i = PyTuple_GET_SIZE(arg_o);
+            }
+            else if (arg_type == &PyDict_Type) {
+                len_i = PyDict_GET_SIZE(arg_o);
+            }
+            else if (arg_type == &PyBytes_Type) {
+                len_i = PyBytes_GET_SIZE(arg_o);
+            }
+            else if (PyAnyDict_CheckExact(arg_o)) {
+                len_i = PyDict_GET_SIZE(arg_o);
+            }
+            else {
+                len_i = PyObject_Length(arg_o);
+                if (len_i < 0) {
+                    ERROR_NO_POP();
+                }
+            }
+            _PyStackRef res_ref = _PyLong_TryFromCompact(tstate, len_i);
+            if (PyStackRef_IsNull(res_ref)) {
+                PyObject *res_o = PyLong_FromSsize_t(len_i);
+                assert((res_o != NULL) ^ (_PyErr_Occurred(tstate) != NULL));
+                if (res_o == NULL) {
+                    ERROR_NO_POP();
+                }
+                res_ref = PyStackRef_FromPyObjectSteal(res_o);
             }
             a = arg;
             c = callable;
             INPUTS_DEAD();
-            res = PyStackRef_FromPyObjectSteal(res_o);
+            res = res_ref;
         }
 
         op(_GUARD_CALLABLE_ISINSTANCE, (callable, unused, unused, unused -- callable, unused, unused, unused)) {
@@ -5018,9 +5213,15 @@ dummy_func(
             STAT_INC(CALL, hit);
             PyObject *inst_o = PyStackRef_AsPyObjectBorrow(instance);
             PyObject *cls_o = PyStackRef_AsPyObjectBorrow(cls);
-            int retval = PyObject_IsInstance(inst_o, cls_o);
-            if (retval < 0) {
-                ERROR_NO_POP();
+            int retval;
+            if (Py_IS_TYPE(inst_o, (PyTypeObject *)cls_o)) {
+                retval = 1;
+            }
+            else {
+                retval = PyObject_IsInstance(inst_o, cls_o);
+                if (retval < 0) {
+                    ERROR_NO_POP();
+                }
             }
             (void)null; // Silence compiler warnings about unused variables
             PyStackRef_CLOSE(cls);

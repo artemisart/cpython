@@ -97,6 +97,12 @@ PyAPI_DATA(double) _PyLong_Frexp(PyLongObject *a, int64_t *e);
 extern PyObject* _PyLong_FromBytes(const char *, Py_ssize_t, int);
 // Export for '_testinternalcapi' shared extension.
 PyAPI_FUNC(PyObject*) _PyLong_FromLarge(stwodigits);
+// Exact-long arithmetic helpers used by specialized integer operations.
+// Export for '_testinternalcapi' shared extension.
+PyAPI_FUNC(PyObject*) _PyLong_AddExact(PyObject *, PyObject *);
+PyAPI_FUNC(PyObject*) _PyLong_SubtractExact(PyObject *, PyObject *);
+PyAPI_FUNC(PyObject*) _PyLong_MultiplyExact(PyObject *, PyObject *);
+PyAPI_FUNC(PyObject*) _PyLong_RshiftExact(PyObject *, PyObject *);
 
 // _PyLong_DivmodNear.  Given integers a and b, compute the nearest
 // integer q to the exact quotient a / b, rounding to the nearest even integer
@@ -440,6 +446,134 @@ _PyLong_TryFromCompact(PyThreadState *tstate, stwodigits x)
         return PyStackRef_NULL;
     }
     return PyStackRef_FromPyObjectStealMortal(res);
+}
+
+// Return PyStackRef_NULL with an exception set on allocation failure.
+static inline _PyStackRef
+_PyLong_TryFromSTwoDigits(PyThreadState *tstate, stwodigits x)
+{
+    if (_PY_IS_SMALL_INT(x)) {
+        return _PyLong_SmallIntStackRef((long)x);
+    }
+    if (_PyLong_IsMediumInt(x)) {
+        PyObject *res = _PyLong_TryFromMedium(_PyThreadState_GetFreelists(tstate),
+                                              (sdigit)x);
+        if (res == NULL) {
+            PyErr_NoMemory();
+            return PyStackRef_NULL;
+        }
+        return PyStackRef_FromPyObjectStealMortal(res);
+    }
+    twodigits abs_ival = x < 0 ? 0U - (twodigits)x : (twodigits)x;
+    if ((abs_ival >> PyLong_SHIFT >> PyLong_SHIFT) == 0) {
+        PyLongObject *v = PyObject_Malloc(
+            offsetof(PyLongObject, long_value.ob_digit) + 2 * sizeof(digit));
+        if (v == NULL) {
+            PyErr_NoMemory();
+            return PyStackRef_NULL;
+        }
+        _PyObject_Init((PyObject *)v, &PyLong_Type);
+        _PyLong_InitTag(v);
+        _PyLong_SetSignAndDigitCount(v, x < 0 ? -1 : 1, 2);
+        v->long_value.ob_digit[0] = (digit)(abs_ival & PyLong_MASK);
+        v->long_value.ob_digit[1] = (digit)(abs_ival >> PyLong_SHIFT);
+        return PyStackRef_FromPyObjectStealMortal((PyObject *)v);
+    }
+    PyObject *res = _PyLong_FromLarge(x);
+    if (res == NULL) {
+        return PyStackRef_NULL;
+    }
+    return PyStackRef_FromPyObjectSteal(res);
+}
+
+// Convert an exact int with at most two digits to a C signed value.
+static inline stwodigits
+_PyLong_TwoDigitValue(const PyLongObject *op)
+{
+    assert(PyLong_CheckExact(op));
+    if (_PyLong_IsCompact(op)) {
+        return (stwodigits)_PyLong_CompactValue((PyLongObject *)op);
+    }
+    Py_ssize_t ndigits = _PyLong_DigitCount(op);
+    assert(ndigits > 0 && ndigits <= 2);
+    twodigits mag = (twodigits)op->long_value.ob_digit[0];
+    if (ndigits == 2) {
+        mag |= ((twodigits)op->long_value.ob_digit[1]) << PyLong_SHIFT;
+    }
+    return _PyLong_IsNegative(op) ? -(stwodigits)mag : (stwodigits)mag;
+}
+
+// Exact-long add/subtract/multiply with an inline fast path for small
+// operands. Return PyStackRef_NULL with an exception set on failure.
+static inline _PyStackRef
+_PyLong_AddFast(PyThreadState *tstate, PyLongObject *a, PyLongObject *b)
+{
+    if (_PyLong_BothAreCompact(a, b)) {
+        stwodigits v = (stwodigits)_PyLong_CompactValue(a) +
+                       (stwodigits)_PyLong_CompactValue(b);
+        return _PyLong_TryFromSTwoDigits(tstate, v);
+    }
+    if (_PyLong_DigitCount(a) <= 2 && _PyLong_DigitCount(b) <= 2) {
+        stwodigits v = _PyLong_TwoDigitValue(a) + _PyLong_TwoDigitValue(b);
+        return _PyLong_TryFromSTwoDigits(tstate, v);
+    }
+    PyObject *res = _PyLong_AddExact((PyObject *)a, (PyObject *)b);
+    if (res == NULL) {
+        return PyStackRef_NULL;
+    }
+    return PyStackRef_FromPyObjectSteal(res);
+}
+
+static inline _PyStackRef
+_PyLong_SubtractFast(PyThreadState *tstate, PyLongObject *a, PyLongObject *b)
+{
+    if (_PyLong_BothAreCompact(a, b)) {
+        stwodigits v = (stwodigits)_PyLong_CompactValue(a) -
+                       (stwodigits)_PyLong_CompactValue(b);
+        return _PyLong_TryFromSTwoDigits(tstate, v);
+    }
+    if (_PyLong_DigitCount(a) <= 2 && _PyLong_DigitCount(b) <= 2) {
+        stwodigits v = _PyLong_TwoDigitValue(a) - _PyLong_TwoDigitValue(b);
+        return _PyLong_TryFromSTwoDigits(tstate, v);
+    }
+    PyObject *res = _PyLong_SubtractExact((PyObject *)a, (PyObject *)b);
+    if (res == NULL) {
+        return PyStackRef_NULL;
+    }
+    return PyStackRef_FromPyObjectSteal(res);
+}
+
+static inline _PyStackRef
+_PyLong_MultiplyFast(PyThreadState *tstate, PyLongObject *a, PyLongObject *b)
+{
+    if (_PyLong_BothAreCompact(a, b)) {
+        stwodigits v = (stwodigits)_PyLong_CompactValue(a) *
+                       (stwodigits)_PyLong_CompactValue(b);
+        return _PyLong_TryFromSTwoDigits(tstate, v);
+    }
+    PyObject *res = _PyLong_MultiplyExact((PyObject *)a, (PyObject *)b);
+    if (res == NULL) {
+        return PyStackRef_NULL;
+    }
+    return PyStackRef_FromPyObjectSteal(res);
+}
+
+static inline _PyStackRef
+_PyLong_RshiftFast(PyThreadState *tstate, PyLongObject *a, PyLongObject *b)
+{
+    if (_PyLong_DigitCount(a) <= 2 && _PyLong_IsNonNegativeCompact(b)) {
+        // Larger shifts are undefined in C, and give the same 0 or -1 here.
+        Py_ssize_t shift = Py_MIN(_PyLong_CompactValue(b),
+                                  (Py_ssize_t)sizeof(stwodigits) * 8 - 1);
+        stwodigits v = Py_ARITHMETIC_RIGHT_SHIFT(
+            stwodigits, _PyLong_TwoDigitValue(a), shift);
+        return _PyLong_TryFromSTwoDigits(tstate, v);
+    }
+    PyObject *res = _PyLong_RshiftExact((PyObject *)a, (PyObject *)b);
+    if (res == NULL) {
+        return PyStackRef_NULL;
+    }
+    return PyStackRef_FromPyObjectSteal(res);
 }
 
 static inline _PyStackRef

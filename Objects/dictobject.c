@@ -3890,10 +3890,31 @@ PyObject *
 _PyDict_SubscriptKnownHash(PyObject *self, PyObject *key, Py_hash_t hash)
 {
     PyDictObject *mp = (PyDictObject *)self;
-    Py_ssize_t ix;
     PyObject *value;
-
-    ix = _Py_dict_lookup_threadsafe(mp, key, hash, &value);
+    if (PyAnyDict_CheckExact(mp)) {
+#ifdef Py_GIL_DISABLED
+        Py_ssize_t ix = _Py_dict_lookup_threadsafe(mp, key, hash, &value);
+        if (ix == DKIX_ERROR) {
+            return NULL;
+        }
+        if (ix == DKIX_EMPTY || value == NULL) {
+            _PyErr_SetKeyError(key);
+            return NULL;
+        }
+        return value;
+#else
+        Py_ssize_t ix = _Py_dict_lookup(mp, key, hash, &value);
+        if (ix == DKIX_ERROR) {
+            return NULL;
+        }
+        if (ix == DKIX_EMPTY || value == NULL) {
+            _PyErr_SetKeyError(key);
+            return NULL;
+        }
+        return Py_NewRef(value);
+#endif
+    }
+    Py_ssize_t ix = _Py_dict_lookup_threadsafe(mp, key, hash, &value);
     if (ix == DKIX_ERROR)
         return NULL;
     if (ix == DKIX_EMPTY || value == NULL) {

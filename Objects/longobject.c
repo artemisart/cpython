@@ -3950,6 +3950,14 @@ long_add(PyLongObject *a, PyLongObject *b)
     return z;
 }
 
+PyObject *
+_PyLong_AddExact(PyObject *a, PyObject *b)
+{
+    assert(PyLong_CheckExact(a));
+    assert(PyLong_CheckExact(b));
+    return (PyObject *)long_add((PyLongObject *)a, (PyLongObject *)b);
+}
+
 static PyObject *
 long_add_method(PyObject *a, PyObject *b)
 {
@@ -3985,6 +3993,14 @@ long_sub(PyLongObject *a, PyLongObject *b)
             z = x_sub(a, b);
     }
     return z;
+}
+
+PyObject *
+_PyLong_SubtractExact(PyObject *a, PyObject *b)
+{
+    assert(PyLong_CheckExact(a));
+    assert(PyLong_CheckExact(b));
+    return (PyObject *)long_sub((PyLongObject *)a, (PyLongObject *)b);
 }
 
 static PyObject *
@@ -4430,6 +4446,14 @@ long_mul(PyLongObject *a, PyLongObject *b)
         _PyLong_Negate(&z);
     }
     return z;
+}
+
+PyObject *
+_PyLong_MultiplyExact(PyObject *a, PyObject *b)
+{
+    assert(PyLong_CheckExact(a));
+    assert(PyLong_CheckExact(b));
+    return (PyObject *)long_mul((PyLongObject *)a, (PyLongObject *)b);
 }
 
 static PyObject *
@@ -5497,6 +5521,14 @@ long_rshift(PyObject *a, PyObject *b)
         }
     }
     return _PyLong_Rshift(a, shiftby);
+}
+
+PyObject *
+_PyLong_RshiftExact(PyObject *a, PyObject *b)
+{
+    assert(PyLong_CheckExact(a));
+    assert(PyLong_CheckExact(b));
+    return long_rshift(a, b);
 }
 
 /* Return a >> shiftby. */

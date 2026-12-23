@@ -1,5 +1,6 @@
 import collections
 import copy
+import math
 import pickle
 import dis
 import sys
@@ -8,7 +9,8 @@ import types
 import unittest
 from test.support import (threading_helper, check_impl_detail,
                           requires_specialization, Py_GIL_DISABLED,
-                          cpython_only, requires_jit_disabled, reset_code)
+                          cpython_only, gc_threshold, requires_jit_disabled,
+                          reset_code)
 from test.support.import_helper import import_module
 
 # Skip this module on other interpreters, it is cpython specific:
@@ -1509,6 +1511,55 @@ class TestSpecializer(TestBase):
         self.assertEqual(arithmetic(limit, 1), (base, limit - 1, limit))
         self.assertEqual(arithmetic(-limit, limit), (0, -2 * limit, -limit**2))
 
+        # Larger exact ints keep using the specialized operations, including
+        # the fallback path for operands with more than two digits.
+        large = 1 << 200
+        self.assertEqual(arithmetic(large, 7), (large + 7, large - 7, large * 7))
+        self.assertEqual(arithmetic(7, large), (large + 7, 7 - large, large * 7))
+        self.assertEqual(arithmetic(-large, large), (0, -2 * large, -large * large))
+
+    @requires_specialization
+    def test_rshift_int(self):
+        def rshift(a, b):
+            return a >> b
+
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            rshift(100, 3)
+        self.assert_specialized(rshift, "BINARY_OP_RSHIFT_INT")
+
+        bits = sys.int_info.bits_per_digit
+        for n in (0, 1, bits, 2 * bits, 200):
+            for a in ((1 << n) - 1, 1 << n, (1 << n) + 1):
+                for b in (0, 1, bits, 31, 32, 2 * bits, 63, 64, 65, 200, 1 << 100):
+                    divisor = 1 << min(b, 300)
+                    with self.subTest(a=a, b=b):
+                        self.assertEqual(rshift(a, b), a // divisor)
+                        self.assertEqual(rshift(-a, b), -a // divisor)
+
+        for a in (0, 1, -1, 1 << 200):
+            for b in (-1, -1 << 100):
+                with self.assertRaisesRegex(ValueError, "negative shift count"):
+                    rshift(a, b)
+        self.assert_specialized(rshift, "BINARY_OP_RSHIFT_INT")
+
+    @requires_specialization
+    def test_multiply_int_runs_gc(self):
+        # Multiplying large ints checks for signals, which can run the GC.
+        # The GC visits the stack of the running generator.
+        def multiply(a, b):
+            for i in range(100):
+                yield [{i}, {i}, {i}, {i}], a * b
+
+        large = 1 << 200
+        for _ in multiply(large, large):
+            pass
+        self.assert_specialized(multiply, "BINARY_OP_MULTIPLY_INT")
+
+        with gc_threshold(1):
+            for i, (sets, product) in enumerate(multiply(large, large)):
+                self.assertEqual(sets, [{i}] * 4)
+                self.assertEqual(product, 1 << 400)
+
     @requires_specialization
     def test_float_results(self):
         def arithmetic(a, b):
@@ -1551,9 +1602,10 @@ class TestSpecializer(TestBase):
                 self.assertEqual(c, 10000000000)
 
         binary_op_int_non_compact()
-        self.assert_no_opcode(binary_op_int_non_compact, "BINARY_OP_ADD_INT")
-        self.assert_no_opcode(binary_op_int_non_compact, "BINARY_OP_SUBTRACT_INT")
-        self.assert_no_opcode(binary_op_int_non_compact, "BINARY_OP_MULTIPLY_INT")
+        self.assert_specialized(binary_op_int_non_compact, "BINARY_OP_ADD_INT")
+        self.assert_specialized(binary_op_int_non_compact, "BINARY_OP_SUBTRACT_INT")
+        self.assert_specialized(binary_op_int_non_compact, "BINARY_OP_MULTIPLY_INT")
+        self.assert_no_opcode(binary_op_int_non_compact, "BINARY_OP")
 
         def binary_op_add_unicode():
             for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
@@ -1703,6 +1755,176 @@ class TestSpecializer(TestBase):
 
     @cpython_only
     @requires_specialization
+    def test_binary_op_extend_edges(self):
+        def ops(float_arg, int_arg):
+            return (
+                float_arg + int_arg,
+                float_arg - int_arg,
+                float_arg * int_arg,
+                int_arg + float_arg,
+                int_arg - float_arg,
+                int_arg * float_arg,
+            )
+
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(ops(6.0, 3), (9.0, 3.0, 18.0, 9.0, -3.0, 18.0))
+        self.assert_specialized(ops, "BINARY_OP_EXTEND")
+
+        inf = float('inf')
+        limit = (1 << sys.int_info.bits_per_digit) - 1
+        for float_arg, int_arg in [
+            (2.5, 0),
+            (-0.0, 0),
+            (0.0, 0),
+            (-1.5, -3),
+            (inf, 1),
+            (-inf, limit),
+            (1.0, -limit),
+        ]:
+            expected = (
+                float_arg + int_arg,
+                float_arg - int_arg,
+                float_arg * int_arg,
+                int_arg + float_arg,
+                int_arg - float_arg,
+                int_arg * float_arg,
+            )
+            result = ops(float_arg, int_arg)
+            for got, exp in zip(result, expected):
+                self.assertIs(type(got), float)
+                if math.isnan(exp):
+                    self.assertTrue(math.isnan(got))
+                else:
+                    self.assertEqual(math.copysign(1.0, got),
+                                     math.copysign(1.0, exp))
+                    self.assertEqual(got, exp)
+
+        # Division guards reject zero divisors and deopt to the generic path.
+        def float_by_int(int_arg):
+            return 42.0 / int_arg
+
+        def int_by_float(float_arg):
+            return 42 / float_arg
+
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(float_by_int(2), 21.0)
+            self.assertEqual(int_by_float(2.0), 21.0)
+        self.assert_specialized(float_by_int, "BINARY_OP_EXTEND")
+        self.assert_specialized(int_by_float, "BINARY_OP_EXTEND")
+        for zero in (0, -0.0, 0.0):
+            with self.assertRaises(ZeroDivisionError):
+                float_by_int(zero)
+            with self.assertRaises(ZeroDivisionError):
+                int_by_float(zero)
+
+        # Bitwise fast path handles compact boundary values and large results.
+        def bitwise(a, b):
+            return a | b, a & b, a ^ b
+
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(bitwise(2, 7), (7, 2, 5))
+        self.assert_specialized(bitwise, "BINARY_OP_EXTEND")
+        for a, b in [
+            (limit, 1),
+            (-limit, 1),
+            (limit, -limit),
+            (0, -limit),
+            (-1, -1),
+        ]:
+            self.assertEqual(bitwise(a, b), (a | b, a & b, a ^ b))
+
+        # Non-compact ints fall back to the generic operation.
+        large = 1 << (sys.int_info.bits_per_digit + 1)
+        self.assertEqual(bitwise(large, large + 1),
+                         (large | (large + 1),
+                          large & (large + 1),
+                          large ^ (large + 1)))
+
+    @cpython_only
+    @requires_specialization
+    def test_call_len(self):
+        def call_len(obj):
+            return len(obj)
+
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            call_len([1, 2, 3])
+        self.assert_specialized(call_len, "CALL_LEN")
+        self.assert_no_opcode(call_len, "CALL")
+
+        self.assertEqual(call_len([1, 2, 3]), 3)
+        self.assertEqual(call_len("abcd"), 4)
+        self.assertEqual(call_len((1, 2)), 2)
+        self.assertEqual(call_len({1: 2, 3: 4}), 2)
+        self.assertEqual(call_len(b"abcde"), 5)
+        self.assertEqual(call_len(frozendict({1: 2})), 1)
+        self.assertEqual(call_len(memoryview(b"abc")), 3)
+
+        class MyList(list):
+            def __len__(self):
+                return 42
+
+        class MyStr(str):
+            def __len__(self):
+                return 17
+
+        self.assertEqual(call_len(MyList([1, 2])), 42)
+        self.assertEqual(call_len(MyStr("abc")), 17)
+
+        class BadLen:
+            def __len__(self):
+                return -1
+
+        class NonIntLen:
+            def __len__(self):
+                return "2"
+
+        with self.assertRaises(ValueError):
+            call_len(BadLen())
+        with self.assertRaises(TypeError):
+            call_len(NonIntLen())
+        with self.assertRaises(TypeError):
+            call_len(42)
+
+    @cpython_only
+    @requires_specialization
+    def test_call_isinstance(self):
+        def call_isinstance(obj, cls):
+            return isinstance(obj, cls)
+
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertTrue(call_isinstance(1, int))
+        self.assert_specialized(call_isinstance, "CALL_ISINSTANCE")
+        self.assert_no_opcode(call_isinstance, "CALL")
+
+        self.assertTrue(call_isinstance(1, int))
+        self.assertFalse(call_isinstance("x", int))
+        self.assertTrue(call_isinstance(True, int))
+        self.assertTrue(call_isinstance(1, (str, int)))
+        self.assertFalse(call_isinstance(1, (str, bytes)))
+        self.assertTrue(call_isinstance("x", str | int))
+        self.assertFalse(call_isinstance(1.0, str | bytes))
+
+        class MyInt(int):
+            pass
+
+        self.assertTrue(call_isinstance(MyInt(1), int))
+        self.assertFalse(call_isinstance(1, MyInt))
+
+        class Meta(type):
+            def __instancecheck__(cls, inst):
+                return inst == 42
+
+        class C(metaclass=Meta):
+            pass
+
+        self.assertTrue(call_isinstance(42, C))
+        self.assertFalse(call_isinstance(1, C))
+
+        with self.assertRaises(TypeError):
+            call_isinstance(1, 42)
+
+    @cpython_only
+    @requires_specialization
     def test_load_super_attr(self):
         """Ensure that LOAD_SUPER_ATTR is specialized as expected."""
 
@@ -1752,6 +1974,41 @@ class TestSpecializer(TestBase):
         contains_op_dict()
         self.assert_specialized(contains_op_dict, "CONTAINS_OP_DICT")
         self.assert_no_opcode(contains_op_dict, "CONTAINS_OP")
+
+        def contains(d, key):
+            return key in d
+
+        d = {1: 2, -1: 3, 'a': 4}
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertTrue(contains(d, 1))
+        self.assert_specialized(contains, "CONTAINS_OP_DICT")
+        self.assert_no_opcode(contains, "CONTAINS_OP")
+
+        self.assertTrue(contains(d, -1))
+        self.assertFalse(contains(d, 0))
+        self.assertTrue(contains(d, 'a'))
+        self.assertFalse(contains(d, 'b'))
+        with self.assertRaises(TypeError):
+            contains(d, [])
+
+        class Key:
+            def __init__(self, value):
+                self.value = value
+                self.hashes = 0
+                self.eqs = 0
+
+            def __hash__(self):
+                self.hashes += 1
+                return hash(self.value)
+
+            def __eq__(self, other):
+                self.eqs += 1
+                return self.value == other
+
+        k = Key(5)
+        self.assertTrue(contains({5: 'x'}, k))
+        self.assertGreater(k.hashes, 0)
+        self.assertGreater(k.eqs, 0)
 
         def contains_op_frozen_dict():
             for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
@@ -2065,6 +2322,32 @@ class TestSpecializer(TestBase):
         self.assert_specialized(binary_subscr_dict, "BINARY_OP_SUBSCR_DICT")
         self.assert_no_opcode(binary_subscr_dict, "BINARY_OP")
 
+        def getitem(d, key):
+            return d[key]
+
+        d = {1: 2, -1: 3, 'a': 4}
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(getitem(d, 1), 2)
+        self.assert_specialized(getitem, "BINARY_OP_SUBSCR_DICT")
+        self.assert_no_opcode(getitem, "BINARY_OP")
+
+        self.assertEqual(getitem(d, -1), 3)
+        self.assertEqual(getitem(d, 'a'), 4)
+        with self.assertRaises(KeyError):
+            getitem(d, 2)
+        with self.assertRaises(KeyError):
+            getitem(d, 'b')
+        with self.assertRaises(TypeError):
+            getitem(d, [])
+        with self.assertRaises(KeyError):
+            getitem(frozendict({1: 2}), 3)
+
+        class DefaultDict(dict):
+            def __missing__(self, key):
+                return 42
+
+        self.assertEqual(getitem(DefaultDict(), 'missing'), 42)
+
         def binary_subscr_frozen_dict():
             for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
                 a = frozendict({1: 2, 2: 3})
@@ -2169,6 +2452,61 @@ class TestSpecializer(TestBase):
         store_subscr_dict()
         self.assert_specialized(store_subscr_dict, "STORE_SUBSCR_DICT")
         self.assert_no_opcode(store_subscr_dict, "STORE_SUBSCR")
+
+        def setitem(d, key, value):
+            d[key] = value
+
+        d = {1: 2, -1: 3, 'a': 4}
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            setitem(d, 1, 2)
+        self.assert_specialized(setitem, "STORE_SUBSCR_DICT")
+        self.assert_no_opcode(setitem, "STORE_SUBSCR")
+
+        setitem(d, 7, 5)
+        self.assertEqual(d[7], 5)
+        setitem(d, -1, 6)
+        self.assertEqual(d[-1], 6)
+        setitem(d, 'a', 8)
+        self.assertEqual(d['a'], 8)
+        setitem(d, 'new', 9)
+        self.assertEqual(d['new'], 9)
+        for i in range(100):
+            setitem(d, i, i)
+        for i in range(100):
+            self.assertEqual(d[i], i)
+
+        class Key:
+            def __init__(self, value):
+                self.value = value
+                self.hashes = 0
+                self.eqs = 0
+
+            def __hash__(self):
+                self.hashes += 1
+                return hash(self.value)
+
+            def __eq__(self, other):
+                self.eqs += 1
+                return self.value == other
+
+        k = Key(5)
+        setitem(d, k, 10)
+        self.assertEqual(d[k], 10)
+        self.assertGreater(k.hashes, 0)
+        self.assertGreater(k.eqs, 0)
+        setitem(d, k, 11)
+        self.assertEqual(d[k], 11)
+
+        class MyDict(dict):
+            pass
+
+        md = MyDict()
+        for i in range(10):
+            setitem(md, i, i)
+        self.assertEqual(md[5], 5)
+
+        with self.assertRaises(TypeError):
+            setitem(d, [], 1)
 
         def store_subscr_frozen_dict():
             dicts = [{1: 2}, frozendict({1: 2})]

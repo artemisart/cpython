@@ -834,7 +834,7 @@ _PyObject_GET_WEAKREFS_LISTPTR_FROM_OFFSET(PyObject *op)
 
 // Fast inlined version of PyObject_Hash(). Dictionaries are very
 // likely to include string keys (class and instance attributes,
-// json, ...) so we include a fast path for strings.
+// json, ...) so we include a fast path for strings and compact ints.
 // This function should not be used in a collection if str is not
 // very likely, since it is slower than PyObject_Hash() on types
 // other than str. See gh-137759.
@@ -846,6 +846,10 @@ _PyObject_HashDictKey(PyObject *op)
         if (hash != -1) {
             return hash;
         }
+    }
+    else if (PyLong_CheckExact(op) && _PyLong_IsCompact((PyLongObject *)op)) {
+        Py_hash_t hash = (Py_hash_t)_PyLong_CompactValue((PyLongObject *)op);
+        return hash == -1 ? -2 : hash;
     }
     return PyObject_Hash(op);
 }

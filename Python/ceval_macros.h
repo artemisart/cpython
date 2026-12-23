@@ -525,7 +525,19 @@ do {                                                   \
 #define STACKREFS_TO_PYOBJECTS(ARGS, ARG_COUNT, NAME) \
     /* +1 because vectorcall might use -1 to write self */ \
     PyObject *NAME##_temp[MAX_STACKREF_SCRATCH+1]; \
-    PyObject **NAME = _PyObjectArray_FromStackRefArray(ARGS, ARG_COUNT, NAME##_temp);
+    PyObject **NAME; \
+    Py_ssize_t NAME##_nargs = (ARG_COUNT); \
+    if (NAME##_nargs <= MAX_STACKREF_SCRATCH) { \
+        _PyStackRef *NAME##_args = (ARGS); \
+        NAME = NAME##_temp + 1; \
+        NAME[-1] = NULL; \
+        for (Py_ssize_t _i = 0; _i < NAME##_nargs; _i++) { \
+            NAME[_i] = PyStackRef_AsPyObjectBorrow(NAME##_args[_i]); \
+        } \
+    } \
+    else { \
+        NAME = _PyObjectArray_FromStackRefArray((ARGS), NAME##_nargs, NAME##_temp); \
+    }
 
 #define STACKREFS_TO_PYOBJECTS_CLEANUP(NAME) \
     /* +1 because we +1 previously */ \
@@ -542,6 +554,16 @@ do {                                                   \
 #endif
 
 #define IS_PEP523_HOOKED(tstate) (tstate->interp->eval_frame != NULL)
+
+static inline int
+check_periodics_needed(PyThreadState *tstate) {
+#ifdef __EMSCRIPTEN__
+    return 1;
+#else
+    QSBR_QUIESCENT_STATE(tstate);
+    return (_Py_atomic_load_uintptr_relaxed(&tstate->eval_breaker) & _PY_EVAL_EVENTS_MASK) != 0;
+#endif
+}
 
 static inline int
 check_periodics(PyThreadState *tstate) {
@@ -661,10 +683,15 @@ gen_try_set_executing(PyGenObject *gen)
             break;                                                       \
         }                                                                \
         assert(_PyObject_IsUniquelyReferenced(target_o));                \
-        Py_ssize_t left_val = _PyLong_CompactValue(                      \
-            (PyLongObject *)PyStackRef_AsPyObjectBorrow(left));          \
-        Py_ssize_t right_val = _PyLong_CompactValue(                     \
-            (PyLongObject *)PyStackRef_AsPyObjectBorrow(right));         \
+        PyLongObject *left_lo = (PyLongObject *)                        \
+            PyStackRef_AsPyObjectBorrow(left);                           \
+        PyLongObject *right_lo = (PyLongObject *)                       \
+            PyStackRef_AsPyObjectBorrow(right);                          \
+        if (!_PyLong_BothAreCompact(left_lo, right_lo)) {                \
+            break;                                                       \
+        }                                                                \
+        Py_ssize_t left_val = _PyLong_CompactValue(left_lo);             \
+        Py_ssize_t right_val = _PyLong_CompactValue(right_lo);           \
         Py_ssize_t result = left_val OP right_val;                       \
         if (!_PY_IS_SMALL_INT(result)                                    \
             && ((twodigits)((stwodigits)result) + PyLong_MASK            \
