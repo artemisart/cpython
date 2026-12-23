@@ -16,7 +16,8 @@ extern "C" {
 
 struct type_cache_entry {
     PyObject *name;     // name of the attribute or method, interned string, NULL if the entry is empty
-    PyObject *value;    // borrowed reference or NULL
+    PyObject *value;    // borrowed reference or NULL, or a tagged offset:
+                        // see _Py_TYPECACHE_TAG_OFFSET()
 };
 
 // Per-type attribute lookup cache: speed up attribute and method lookups,
@@ -35,6 +36,40 @@ struct _PyTypeCacheLookupResult {
     unsigned int version_tag;   // version tag of the type when the value was cached
 };
 
+
+#ifndef Py_GIL_DISABLED
+// If an attribute is not found on a type whose instances have inline values,
+// its entry can record the offset of the value in the instances. The offset is
+// only valid as long as the version of the type, like the offsets cached by
+// LOAD_ATTR_INSTANCE_VALUE.
+#define _Py_TYPECACHE_TAG_OFFSET(OFFSET) \
+    ((PyObject *)(((uintptr_t)(OFFSET) << 1) | 1))
+#define _Py_TYPECACHE_IS_OFFSET(VALUE) (((uintptr_t)(VALUE) & 1) != 0)
+#define _Py_TYPECACHE_GET_OFFSET(VALUE) ((uintptr_t)(VALUE) >> 1)
+
+// Find the entry of an interned name in the cache of a heap type.
+// Return NULL if there is none.
+static inline struct type_cache_entry *
+_PyTypeCache_FindEntry(PyTypeObject *type, PyObject *name)
+{
+    assert(type->tp_flags & Py_TPFLAGS_HEAPTYPE);
+    assert(PyUnicode_CheckExact(name) && PyUnicode_CHECK_INTERNED(name));
+    struct type_cache *cache = (struct type_cache *)type->_tp_cache;
+    if (cache == NULL || cache->version_tag != type->tp_version_tag) {
+        return NULL;
+    }
+    Py_hash_t hash = PyUnstable_Unicode_GET_CACHED_HASH(name);
+    assert(hash != -1);
+    uint32_t index = hash & cache->mask;
+    while (cache->hashtable[index].name != name) {
+        if (cache->hashtable[index].name == NULL) {
+            return NULL;
+        }
+        index = (index + 1) & cache->mask;
+    }
+    return &cache->hashtable[index];
+}
+#endif
 
 extern void _PyTypeCache_InitType(PyTypeObject *type);
 extern void _PyTypeCache_Insert(PyTypeObject *type, PyObject *name, PyObject *value);

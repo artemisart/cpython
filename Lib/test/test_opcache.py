@@ -415,6 +415,88 @@ class TestLoadAttrCache(unittest.TestCase):
                 f(o)
 
 
+class TestPolymorphicAttr(unittest.TestCase):
+    """Attributes and methods of types that LOAD_ATTR cannot specialize for."""
+
+    def make_objects(self):
+        # Use enough types to make specialization keep failing.
+        objects = []
+        for i in range(10):
+            class C:
+                def __init__(self):
+                    # Store the attribute at a different offset in each type.
+                    for j in range(i):
+                        setattr(self, f"pad{j}", None)
+                    self.attr = "instance"
+
+                def meth(self):
+                    return "method"
+            objects.append(C())
+        return objects
+
+    @staticmethod
+    def get_attrs(objects):
+        return {obj.attr for _ in range(20) for obj in objects}
+
+    @staticmethod
+    def call_methods(objects):
+        return {obj.meth() for _ in range(20) for obj in objects}
+
+    def test_add_class_attribute(self):
+        objects = self.make_objects()
+        self.assertEqual(self.get_attrs(objects), {"instance"})
+        for obj in objects:
+            type(obj).attr = "class"
+        self.assertEqual(self.get_attrs(objects), {"instance"})
+        for obj in objects:
+            type(obj).attr = property(lambda self: "property")
+        self.assertEqual(self.get_attrs(objects), {"property"})
+        for obj in objects:
+            del type(obj).attr
+        self.assertEqual(self.get_attrs(objects), {"instance"})
+
+    def test_delete_instance_attribute(self):
+        objects = self.make_objects()
+        self.assertEqual(self.get_attrs(objects), {"instance"})
+        for obj in objects:
+            del obj.attr
+            with self.assertRaises(AttributeError):
+                self.get_attrs(objects[:1])
+        for obj in objects:
+            type(obj).__getattr__ = lambda self, name: f"missing {name}"
+        self.assertEqual(self.get_attrs(objects), {"missing attr"})
+
+    def test_materialize_dict(self):
+        objects = self.make_objects()
+        self.assertEqual(self.get_attrs(objects), {"instance"})
+        for obj in objects:
+            obj.__dict__["attr"] = "dict"
+        self.assertEqual(self.get_attrs(objects), {"dict"})
+        for obj in objects:
+            obj.__dict__ = {"attr": "new dict"}
+        self.assertEqual(self.get_attrs(objects), {"new dict"})
+
+    def test_shadow_method(self):
+        objects = self.make_objects()
+        self.assertEqual(self.call_methods(objects), {"method"})
+        for obj in objects:
+            obj.meth = lambda: "shadow"
+        self.assertEqual(self.call_methods(objects), {"shadow"})
+        for obj in objects:
+            del obj.meth
+        self.assertEqual(self.call_methods(objects), {"method"})
+
+    def test_replace_method(self):
+        objects = self.make_objects()
+        self.assertEqual(self.call_methods(objects), {"method"})
+        for obj in objects:
+            type(obj).meth = lambda self: "new method"
+        self.assertEqual(self.call_methods(objects), {"new method"})
+        for obj in objects:
+            type(obj).meth = staticmethod(lambda: "static method")
+        self.assertEqual(self.call_methods(objects), {"static method"})
+
+
 class TestLoadMethodCache(unittest.TestCase):
     def test_descriptor_added_after_optimization(self):
         class Descriptor:

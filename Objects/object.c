@@ -31,6 +31,7 @@
 #include "pycore_symtable.h"      // PySTEntry_Type
 #include "pycore_template.h"      // _PyTemplate_Type _PyTemplateIter_Type
 #include "pycore_tuple.h"         // _PyTuple_DebugMallocStats()
+#include "pycore_typecache.h"     // _PyTypeCache_FindEntry()
 #include "pycore_typeobject.h"    // _PyBufferWrapper_Type
 #include "pycore_typevarobject.h" // _PyTypeAlias_Type
 #include "pycore_stackref.h"      // PyStackRef_FromPyObjectSteal
@@ -1358,6 +1359,66 @@ PyObject_GetAttr(PyObject *v, PyObject *name)
     return result;
 }
 
+#ifndef Py_GIL_DISABLED
+/* Fast paths for attributes of instances with inline values. They are mostly
+   useful for polymorphic code, for which specialization keeps failing. */
+
+static inline int
+has_generic_inline_values(PyObject *obj, PyTypeObject *tp, PyObject *name)
+{
+    return (tp->tp_flags & Py_TPFLAGS_INLINE_VALUES)
+        && tp->tp_getattro == PyObject_GenericGetAttr
+        && PyUnicode_CheckExact(name)
+        && PyUnicode_CHECK_INTERNED(name)
+        && _PyObject_InlineValues(obj)->valid;
+}
+
+/* Get an attribute stored in the inline values and not found on the type.
+   Return NULL without setting an exception to use the general path. */
+static inline PyObject *
+try_get_inline_value(PyObject *obj, PyTypeObject *tp, PyObject *name)
+{
+    struct type_cache_entry *entry = _PyTypeCache_FindEntry(tp, name);
+    if (entry == NULL) {
+        return NULL;
+    }
+    if (!_Py_TYPECACHE_IS_OFFSET(entry->value)) {
+        if (entry->value != NULL) {
+            return NULL;
+        }
+        PyDictKeysObject *keys = ((PyHeapTypeObject *)tp)->ht_cached_keys;
+        Py_ssize_t ix = _PyDictKeys_StringLookupSplit(keys, name);
+        if (ix < 0) {
+            return NULL;
+        }
+        PyObject **addr = &_PyObject_InlineValues(obj)->values[ix];
+        entry->value = _Py_TYPECACHE_TAG_OFFSET((char *)addr - (char *)obj);
+    }
+    size_t offset = _Py_TYPECACHE_GET_OFFSET(entry->value);
+    return Py_XNewRef(*(PyObject **)((char *)obj + offset));
+}
+
+/* Get a method found on the type and not shadowed by an instance attribute.
+   Return a borrowed reference, or NULL to use the general path. */
+static inline PyObject *
+try_get_unshadowed_method(PyTypeObject *tp, PyObject *name)
+{
+    struct type_cache_entry *entry = _PyTypeCache_FindEntry(tp, name);
+    if (entry == NULL || entry->value == NULL
+        || _Py_TYPECACHE_IS_OFFSET(entry->value)
+        || !_PyType_HasFeature(Py_TYPE(entry->value),
+                               Py_TPFLAGS_METHOD_DESCRIPTOR))
+    {
+        return NULL;
+    }
+    PyDictKeysObject *keys = ((PyHeapTypeObject *)tp)->ht_cached_keys;
+    if (_PyDictKeys_StringLookupSplit(keys, name) != DKIX_EMPTY) {
+        return NULL;
+    }
+    return entry->value;
+}
+#endif
+
 /* Like PyObject_GetAttr but returns a _PyStackRef.
    For types (tp_getattro == _Py_type_getattro), this can return
    a deferred reference to reduce reference count contention. */
@@ -1371,6 +1432,15 @@ _PyObject_GetAttrStackRef(PyObject *v, PyObject *name)
                      Py_TYPE(name)->tp_name);
         return PyStackRef_NULL;
     }
+
+#ifndef Py_GIL_DISABLED
+    if (has_generic_inline_values(v, tp, name)) {
+        PyObject *value = try_get_inline_value(v, tp, name);
+        if (value != NULL) {
+            return PyStackRef_FromPyObjectSteal(value);
+        }
+    }
+#endif
 
     /* Fast path for types - can return deferred references */
     if (tp->tp_getattro == _Py_type_getattro) {
@@ -1796,6 +1866,16 @@ _PyObject_GetMethodStackRef(PyThreadState *ts, _PyStackRef *self,
         }
         return -1;
     }
+
+#ifndef Py_GIL_DISABLED
+    if (has_generic_inline_values(obj, tp, name)) {
+        PyObject *func = try_get_unshadowed_method(tp, name);
+        if (func != NULL) {
+            *method = PyStackRef_FromPyObjectNew(func);
+            return 1;
+        }
+    }
+#endif
 
     _PyType_LookupStackRefAndVersion(tp, name, method);
     PyObject *descr = PyStackRef_AsPyObjectBorrow(*method);

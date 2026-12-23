@@ -215,6 +215,9 @@ _PyTypeCache_Lookup(PyTypeObject *type, PyObject *name)
             }
 #else
             PyObject *v = cache->hashtable[index].value;
+            if (_Py_TYPECACHE_IS_OFFSET(v)) {
+                v = NULL;
+            }
             out_ref = v ? PyStackRef_FromPyObjectNew(v) : PyStackRef_NULL;
 #endif
             break;
