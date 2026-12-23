@@ -2195,6 +2195,60 @@ BITWISE_LONGS_ACTION(compactlongs_and, &)
 BITWISE_LONGS_ACTION(compactlongs_xor, ^)
 #undef BITWISE_LONGS_ACTION
 
+static int
+compactlongs_nonzero_rhs_guard(PyObject *lhs, PyObject *rhs)
+{
+    return compactlongs_guard(lhs, rhs) && !_PyLong_IsZero((PyLongObject *)rhs);
+}
+
+static PyObject *
+compactlongs_true_div(PyObject *lhs, PyObject *rhs)
+{
+    // Both values are exactly representable as doubles, so the result of the
+    // division is correctly rounded.
+    double a = (double)_PyLong_CompactValue((PyLongObject *)lhs);
+    double b = (double)_PyLong_CompactValue((PyLongObject *)rhs);
+    return PyFloat_FromDouble(a / b);
+}
+
+// The result of shifting a compact int by this much fits in 64 bits.
+#define MAX_COMPACT_LSHIFT 32
+static_assert(PyLong_SHIFT + MAX_COMPACT_LSHIFT < 63,
+              "shifted compact ints must fit in long long");
+
+static int
+compactlongs_lshift_guard(PyObject *lhs, PyObject *rhs)
+{
+    return compactlongs_guard(lhs, rhs)
+        && (size_t)_PyLong_CompactValue((PyLongObject *)rhs) <= MAX_COMPACT_LSHIFT;
+}
+
+static PyObject *
+compactlongs_lshift(PyObject *lhs, PyObject *rhs)
+{
+    long long a = _PyLong_CompactValue((PyLongObject *)lhs);
+    // Multiply because shifting a negative number is undefined behavior.
+    return PyLong_FromLongLong(
+        a * (1LL << _PyLong_CompactValue((PyLongObject *)rhs)));
+}
+
+/* bytes[int] */
+
+static int
+bytes_compactlong_subscr_guard(PyObject *lhs, PyObject *rhs)
+{
+    return PyBytes_CheckExact(lhs) && is_compactlong(rhs)
+        && (size_t)_PyLong_CompactValue((PyLongObject *)rhs)
+            < (size_t)PyBytes_GET_SIZE(lhs);
+}
+
+static PyObject *
+bytes_compactlong_subscr(PyObject *lhs, PyObject *rhs)
+{
+    Py_ssize_t index = _PyLong_CompactValue((PyLongObject *)rhs);
+    return _PyLong_FromUnsignedChar((unsigned char)PyBytes_AS_STRING(lhs)[index]);
+}
+
 /* float-long */
 
 static inline int
@@ -2274,6 +2328,13 @@ static _PyBinaryOpSpecializationDescr binaryop_extend_descrs[] = {
     {NB_INPLACE_OR, compactlongs_guard, compactlongs_or, &PyLong_Type, 1, NULL, NULL, _PyBinOpInlineCompactLongBitwise},
     {NB_INPLACE_AND, compactlongs_guard, compactlongs_and, &PyLong_Type, 1, NULL, NULL, _PyBinOpInlineCompactLongBitwise},
     {NB_INPLACE_XOR, compactlongs_guard, compactlongs_xor, &PyLong_Type, 1, NULL, NULL, _PyBinOpInlineCompactLongBitwise},
+    {NB_LSHIFT, compactlongs_lshift_guard, compactlongs_lshift, &PyLong_Type, 1, NULL, NULL},
+    {NB_INPLACE_LSHIFT, compactlongs_lshift_guard, compactlongs_lshift, &PyLong_Type, 1, NULL, NULL},
+    {NB_TRUE_DIVIDE, compactlongs_nonzero_rhs_guard, compactlongs_true_div, &PyFloat_Type, 1, NULL, NULL},
+    {NB_INPLACE_TRUE_DIVIDE, compactlongs_nonzero_rhs_guard, compactlongs_true_div, &PyFloat_Type, 1, NULL, NULL},
+
+    /* bytes[int]: the result is a cached small int. */
+    {NB_SUBSCR, bytes_compactlong_subscr_guard, bytes_compactlong_subscr, &PyLong_Type, 0, NULL, NULL},
 
     /* float-long arithmetic: guards also check NaN and compactness. */
     {NB_ADD, float_compactlong_guard, float_compactlong_add, &PyFloat_Type, 1, NULL, NULL, _PyBinOpInlineFloatCompactLong},

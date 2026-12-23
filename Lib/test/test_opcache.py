@@ -1924,6 +1924,64 @@ class TestSpecializer(TestBase):
 
     @cpython_only
     @requires_specialization
+    def test_binary_op_extend_int_true_div_and_lshift(self):
+        def true_div(a, b):
+            return a / b
+
+        def lshift(a, b):
+            return a << b
+
+        def inplace(a, b):
+            c = d = a
+            c /= b
+            d <<= b
+            return c, d
+
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(true_div(7, 2), 3.5)
+            self.assertEqual(lshift(7, 2), 28)
+            self.assertEqual(inplace(7, 2), (3.5, 28))
+        for func in true_div, lshift, inplace:
+            self.assert_specialized(func, "BINARY_OP_EXTEND")
+            self.assert_no_opcode(func, "BINARY_OP")
+
+        # Compare with the methods, which are not specialized.
+        limit = (1 << sys.int_info.bits_per_digit) - 1
+        values = [0, 1, 2, 3, 7, 300, limit - 1, limit, limit + 1, 1 << 100]
+        values += [-value for value in values]
+        for a in values:
+            for b in values:
+                with self.subTest(a=a, b=b):
+                    if b == 0:
+                        self.assertRaises(ZeroDivisionError, true_div, a, b)
+                        continue
+                    self.assertEqual(true_div(a, b).hex(),
+                                     int.__truediv__(a, b).hex())
+            for b in (0, 1, 31, 32, 33, 63, 64, 100):
+                with self.subTest(a=a, b=b):
+                    self.assertEqual(lshift(a, b), int.__lshift__(a, b))
+            self.assertRaises(ValueError, lshift, a, -1)
+
+    @cpython_only
+    @requires_specialization
+    def test_binary_op_extend_bytes_subscr(self):
+        def subscr(a, b):
+            return a[b]
+
+        data = bytes(range(256))
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(subscr(data, 1), 1)
+        self.assert_specialized(subscr, "BINARY_OP_EXTEND")
+        for i in range(256):
+            self.assertEqual(subscr(data, i), i)
+            self.assertEqual(subscr(data, i - 256), i)
+        for i in (256, -257, 1 << 100):
+            self.assertRaises(IndexError, subscr, data, i)
+        self.assertEqual(subscr(bytearray(b"a"), 0), 97)
+        self.assertRaises(TypeError, subscr, data, "a")
+
+    @cpython_only
+    @requires_specialization
     def test_call_len(self):
         def call_len(obj):
             return len(obj)
