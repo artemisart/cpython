@@ -1539,6 +1539,28 @@ class FPTest(NumberTest):
         self.assertIs(a < b, False)
         self.assertIs(a <= b, False)
 
+    def test_setitem_conversion(self):
+        class Index:
+            def __index__(self):
+                return 3
+
+        class BadFloat:
+            def __float__(self):
+                raise ZeroDivisionError
+
+        a = array.array(self.typecode, [0.0])
+        for value in -1.0, -1, True, 0.5, Index():
+            a[0] = value
+            self.assertEqual(a[0], float(value))
+        for value in None, "1.0", 1j:
+            with self.assertRaisesRegex(TypeError, "must be real number"):
+                a[0] = value
+        with self.assertRaises(ZeroDivisionError):
+            a[0] = BadFloat()
+        with self.assertRaises(OverflowError):
+            a[0] = 1 << 2000
+        self.assertEqual(a[0], 3.0)
+
     def test_byteswap(self):
         a = array.array(self.typecode, self.example)
         self.assertRaises(TypeError, a.byteswap, 42)

@@ -610,9 +610,10 @@ f_getitem(arrayobject *ap, Py_ssize_t i)
 static int
 f_setitem(arrayobject *ap, Py_ssize_t i, PyObject *v)
 {
-    double x;
-    if (!PyArg_Parse(v, "d;array item must be float", &x))
+    double x = PyFloat_AsDouble(v);
+    if (x == -1.0 && PyErr_Occurred()) {
         return -1;
+    }
 
     CHECK_ARRAY_BOUNDS(ap, i);
 
@@ -632,9 +633,10 @@ d_getitem(arrayobject *ap, Py_ssize_t i)
 static int
 d_setitem(arrayobject *ap, Py_ssize_t i, PyObject *v)
 {
-    double x;
-    if (!PyArg_Parse(v, "d;array item must be float", &x))
+    double x = PyFloat_AsDouble(v);
+    if (x == -1.0 && PyErr_Occurred()) {
         return -1;
+    }
 
     CHECK_ARRAY_BOUNDS(ap, i);
 
