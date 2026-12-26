@@ -954,6 +954,11 @@ is_normalized_quickcheck(PyObject *self, PyObject *input, bool nfc, bool k,
     if (PyUnicode_IS_ASCII(input)) {
         return YES;
     }
+    /* Characters below U+0300 are never changed or reordered by NFC, so
+     * Latin-1 strings are always normalized. */
+    if (nfc && !k && PyUnicode_KIND(input) == PyUnicode_1BYTE_KIND) {
+        return YES;
+    }
 
     Py_ssize_t i, len;
     int kind;
