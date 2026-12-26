@@ -3949,14 +3949,15 @@ long_hash(PyObject *obj)
 
 
 /* Number of digits per step of the vectorizable loops in x_add and x_sub.
-   The loops have a constant trip count and read their input into local
-   arrays so that compilers vectorize them without runtime checks. */
-#define LONG_BLOCK 16
+   The loops have a constant trip count, so that compilers vectorize them
+   whatever a profile says about the size of the operands.  With 16 digits GCC
+   unrolls the loops completely instead. */
+#define LONG_BLOCK 32
 
 /* Set z[0:n] to the low digits of a[0:n] + b[0:n], for n > LONG_BLOCK, and
    return the number of digits done, which is at least 1 (the last few digits,
    or all after the first, are left to the caller if a second-order carry shows
-   up).
+   up).  z must not overlap a or b; more of z[0:n] may be overwritten.
 
    With t[i] = a[i] + b[i], digit i of the sum is (t[i] & MASK) + (t[i-1] >>
    SHIFT) if the carry out of digit i-1 is not itself changed by a carry in.
@@ -3968,19 +3969,20 @@ x_add_blocks(digit *z, const digit *a, const digit *b, Py_ssize_t n)
     Py_ssize_t i;
     z[0] = (a[0] + b[0]) & PyLong_MASK;
     for (i = 1; i + LONG_BLOCK <= n; i += LONG_BLOCK) {
-        digit da[LONG_BLOCK + 1], db[LONG_BLOCK + 1], s[LONG_BLOCK];
+        /* Do not copy the digits to local arrays: reading them back at an
+           offset of one digit stalls if they were just stored. */
+        const digit *pa = a + i - 1, *pb = b + i - 1;
+        digit *pz = z + i;
         digit overflow = 0;
-        memcpy(da, a + i - 1, sizeof(da));
-        memcpy(db, b + i - 1, sizeof(db));
         for (int k = 0; k < LONG_BLOCK; k++) {
-            s[k] = ((da[k+1] + db[k+1]) & PyLong_MASK)
-                   + ((da[k] + db[k]) >> PyLong_SHIFT);
-            overflow |= s[k];
+            digit s = ((pa[k+1] + pb[k+1]) & PyLong_MASK)
+                      + ((pa[k] + pb[k]) >> PyLong_SHIFT);
+            pz[k] = s;
+            overflow |= s;
         }
         if (overflow >> PyLong_SHIFT) {
             break;
         }
-        memcpy(z + i, s, sizeof(s));
     }
     return i;
 }
@@ -3994,19 +3996,18 @@ x_sub_blocks(digit *z, const digit *a, const digit *b, Py_ssize_t n)
     Py_ssize_t i;
     z[0] = (a[0] - b[0]) & PyLong_MASK;
     for (i = 1; i + LONG_BLOCK <= n; i += LONG_BLOCK) {
-        digit da[LONG_BLOCK + 1], db[LONG_BLOCK + 1], s[LONG_BLOCK];
+        const digit *pa = a + i - 1, *pb = b + i - 1;
+        digit *pz = z + i;
         digit overflow = 0;
-        memcpy(da, a + i - 1, sizeof(da));
-        memcpy(db, b + i - 1, sizeof(db));
         for (int k = 0; k < LONG_BLOCK; k++) {
-            s[k] = ((da[k+1] - db[k+1]) & PyLong_MASK)
-                   - (((da[k] - db[k]) >> PyLong_SHIFT) & 1);
-            overflow |= s[k];
+            digit s = ((pa[k+1] - pb[k+1]) & PyLong_MASK)
+                      - (((pa[k] - pb[k]) >> PyLong_SHIFT) & 1);
+            pz[k] = s;
+            overflow |= s;
         }
         if (overflow >> PyLong_SHIFT) {
             break;
         }
-        memcpy(z + i, s, sizeof(s));
     }
     return i;
 }

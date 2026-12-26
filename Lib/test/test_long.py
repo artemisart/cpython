@@ -1832,7 +1832,7 @@ class LongTest(unittest.TestCase):
             d[-1] = d[-1] or 1
             return sum(v << (SHIFT * i) for i, v in enumerate(d))
 
-        sizes = (1, 2, 15, 16, 17, 18, 32, 33, 34, 50)
+        sizes = (1, 2, 15, 16, 17, 18, 32, 33, 34, 50, 65, 66)
         for n in sizes:
             for m in sizes:
                 if m > n:
