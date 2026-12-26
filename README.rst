@@ -1,235 +1,169 @@
-This is Python version 3.16.0 alpha 3+dev
-=========================================
+CPython speedups
+================
 
-.. image:: https://github.com/python/cpython/actions/workflows/build.yml/badge.svg?branch=main&event=push
-   :alt: CPython build status on GitHub Actions
-   :target: https://github.com/python/cpython/actions
+This is a fork of `python/cpython <https://github.com/python/cpython>`_ for
+making the CPython interpreter and its built-in types faster. The goal is to
+get the useful changes accepted upstream, one small pull request at a time.
 
-.. image:: https://dev.azure.com/python/cpython/_apis/build/status/Azure%20Pipelines%20CI?branchName=main
-   :alt: CPython build status on Azure DevOps
-   :target: https://dev.azure.com/python/cpython/_build/latest?definitionId=4&branchName=main
+It is experimental and is not a Python release. To use Python, get it from
+`python.org <https://www.python.org/>`_ or build
+`upstream CPython <https://github.com/python/cpython>`_.
 
-.. image:: https://img.shields.io/badge/discourse-join_chat-brightgreen.svg
-   :alt: Python Discourse chat
-   :target: https://discuss.python.org/
+**Status on 26 December 2026:** nothing has been sent upstream yet. The first
+candidate, NFC normalization of Latin-1 strings, is ready to submit.
 
-
-Copyright © 2001 Python Software Foundation.  All rights reserved.
-
-See the end of this file for further copyright and license information.
-
-.. contents::
-
-General Information
--------------------
-
-- Website: https://www.python.org
-- Source code: https://github.com/python/cpython
-- Issue tracker: https://github.com/python/cpython/issues
-- Documentation: https://docs.python.org
-- Developer's Guide: https://devguide.python.org/
-
-Contributing to CPython
------------------------
-
-For more complete instructions on contributing to CPython development,
-see the `Developer Guide`_.
-
-.. _Developer Guide: https://devguide.python.org/
-
-Using Python
-------------
-
-Installable Python kits, and information about using Python, are available at
-`python.org`_.
-
-.. _python.org: https://www.python.org/
-
-Build Instructions
-------------------
-
-On Unix, Linux, BSD, macOS, and Cygwin::
-
-    ./configure
-    make
-    make test
-    sudo make install
-
-This will install Python as ``python3``.
-
-You can pass many options to the configure script; run ``./configure --help``
-to find out more.  On macOS case-insensitive file systems and on Cygwin,
-the executable is called ``python.exe``; elsewhere it's just ``python``.
-
-Building a complete Python installation requires the use of various
-additional third-party libraries, depending on your build platform and
-configure options.  Not all standard library modules are buildable or
-usable on all platforms.  Refer to the
-`Install dependencies <https://devguide.python.org/getting-started/setup-building.html#build-dependencies>`_
-section of the `Developer Guide`_ for current detailed information on
-dependencies for various Linux distributions and macOS.
-
-On macOS, there are additional configure and build options related
-to macOS framework and universal builds.  Refer to `Mac/README.rst
-<https://github.com/python/cpython/blob/main/Mac/README.rst>`_.
-
-On Windows, see `PCbuild/readme.txt
-<https://github.com/python/cpython/blob/main/PCbuild/readme.txt>`_.
-
-To build Windows packages, see `PC/layout/README.md
-<https://github.com/python/cpython/blob/main/PC/layout/README.md>`_.
-
-If you wish, you can create a subdirectory and invoke configure from there.
-For example::
-
-    mkdir debug
-    cd debug
-    ../configure --with-pydebug
-    make
-    make test
-
-(This will fail if you *also* built at the top-level directory.  You should do
-a ``make clean`` at the top-level first.)
-
-To get an optimized build of Python, run ``configure --enable-optimizations``
-before you run ``make``.  This sets the default make targets up to enable
-Profile Guided Optimization (PGO) and may be used to auto-enable Link Time
-Optimization (LTO) on some platforms.  For more details, see the sections
-below.
-
-Profile Guided Optimization
-^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-PGO takes advantage of recent versions of the GCC or Clang compilers.  If used,
-either via ``configure --enable-optimizations`` or by manually running
-``make profile-opt`` regardless of configure flags, the optimized build
-process will perform the following steps:
-
-The entire Python directory is cleaned of temporary files that may have
-resulted from a previous compilation.
-
-An instrumented version of the interpreter is built, using suitable compiler
-flags for each flavor. Note that this is just an intermediary step.  The
-binary resulting from this step is not good for real-life workloads as it has
-profiling instructions embedded inside.
-
-After the instrumented interpreter is built, the Makefile will run a training
-workload.  This is necessary in order to profile the interpreter's execution.
-Note also that any output, both stdout and stderr, that may appear at this step
-is suppressed.
-
-The final step is to build the actual interpreter, using the information
-collected from the instrumented one.  The end result will be a Python binary
-that is optimized; suitable for distribution or production installation.
+The default branch, ``fork-readme``, is upstream ``main`` with only this file
+changed. The speedups are in the branches below.
 
 
-Link Time Optimization
-^^^^^^^^^^^^^^^^^^^^^^
+Measured improvements
+---------------------
 
-Enabled via configure's ``--with-lto`` flag.  LTO takes advantage of the
-ability of recent compiler toolchains to optimize across the otherwise
-arbitrary ``.o`` file boundary when building final executables or shared
-libraries for additional performance gains.
+"2x faster" means that an operation takes half the time it takes without the
+change. All builds use profile-guided optimization (PGO).
+
+NFC normalization of Latin-1 strings
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Branch: `nfc-latin1-fast-path`_
+
+``unicodedata.normalize("NFC", s)`` now returns early for any Latin-1 string,
+because NFC never changes one. Measured with GCC 13 on x86-64 Linux:
+
+============  =======  =======  ===========
+Length        Before   After    Speedup
+============  =======  =======  ===========
+5             32 ns    27 ns    1.2x faster
+40            74 ns    28 ns    2.7x faster
+1,000         959 ns   26 ns    36x faster
+============  =======  =======  ===========
+
+Vectorized loops for strings, bytes and integers
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Branch: `claude/project-thread-67bs20`_, which is `vec/all`_ plus fixes for
+MSVC and GCC
+
+These changes rewrite loops so that compilers can process many items at once.
+Average speedup over 123 operations on x86-64, by input size:
+
+===========  =======  ========  =========  ===========
+Compiler     8 items  30 items  100 items  1,000 items
+===========  =======  ========  =========  ===========
+MSVC 19.52   1.06x    1.15x     1.38x      1.88x
+GCC 13       1.09x    1.19x     1.44x      1.73x
+Clang 18     1.05x    1.15x     1.53x      2.24x
+===========  =======  ========  =========  ===========
+
+Some of the operations at 1,000 items:
+
+==========================  =====  =====  =====
+Operation                   MSVC   GCC    Clang
+==========================  =====  =====  =====
+``str.islower()``, ASCII    49x    58x    30x
+``str.isalpha()``, ASCII    17x    26x    17x
+``repr(bytes)``             8.8x   8.8x   11x
+``int.from_bytes()``        4.8x   3.4x   3.6x
+``bytes.upper()``           3.5x   5.1x   5.1x
+``str.splitlines()``        2.8x   3.0x   3.7x
+int subtraction             2.5x   3.9x   3.8x
+int addition                1.8x   2.8x   3.9x
+int multiplication          2.0x   1.3x   1.6x
+==========================  =====  =====  =====
+
+Some operations are still slower than upstream. At 1,000 items,
+``bytearray[::-1]`` runs at 0.6x of the upstream speed with MSVC and 0.8x with
+GCC, some UTF-16 and UTF-32 encoding at 0.7x to 0.9x with both, and
+``splitlines()`` on strings with characters above U+FFFF at 0.4x with GCC.
+
+Interpreter hot paths
+^^^^^^^^^^^^^^^^^^^^^
+
+Branch: `inline-long-from-long-for-iter-range`_
+
+Measured on an Apple M4 Pro with PGO and link-time optimization. The two steps
+were each compared with their own baseline, so the numbers cannot be added up.
+
+- **Int arithmetic, shifts, dict access and loop jumps** (``f6866dc56a5``):
+  32% less time on an integer loop, 12% less on a CRC-32 program and 1.6% less
+  on 20 other programs.
+- **Attribute lookups on mixed types,** ``in`` **for lists and tuples, int
+  division,** ``array.array`` **stores and thread-local lookups on macOS**
+  (``48cec19c0ae`` to ``ccc9ed4882f``): 1.8% faster on average over 42 larger
+  benchmarks. The best are ``scimark_fft`` (12%), ``hexiom`` (9%) and
+  ``richards`` (7%).
+
+Two identical builds differed by 0.8% in the second comparison, and by 1 to 2
+points on the 20 programs in the first, so the small averages are close to the
+noise. In the second step, ``spectral_norm`` was 3% slower, and
+``comprehensions`` and ``json_loads`` 2% slower. These changes have not been
+measured on Linux or Windows.
+
+Longer inputs for PGO training
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Branch: `pgo-long-inputs`_
+
+PGO trains on short inputs, so compilers leave many loops unoptimized for long
+ones. Adding long inputs to the training makes GCC 13 builds 1.11x to 1.16x
+faster on average at 1,000 items. It barely helps Clang.
 
 
-What's New
-----------
-
-We have a comprehensive overview of the changes in the `What's new in Python
-3.16 <https://docs.python.org/3.16/whatsnew/3.16.html>`_ document.  For a more
-detailed change log, read `Misc/NEWS
-<https://github.com/python/cpython/tree/main/Misc/NEWS.d>`_, but a full
-accounting of changes can only be gleaned from the `commit history
-<https://github.com/python/cpython/commits/main>`_.
-
-If you want to install multiple versions of Python, see the section below
-entitled "Installing multiple versions".
-
-
-Documentation
--------------
-
-`Documentation for Python 3.16 <https://docs.python.org/3.16/>`_ is online,
-updated daily.
-
-It can also be downloaded in many formats for faster access.  The documentation
-is downloadable in HTML, EPUB, and reStructuredText formats; the latter version
-is primarily for documentation authors, translators, and people with special
-formatting requirements.
-
-For information about building Python's documentation, refer to `Doc/README.rst
-<https://github.com/python/cpython/blob/main/Doc/README.rst>`_.
-
-
-Testing
--------
-
-To test the interpreter, type ``make test`` in the top-level directory.  The
-test set produces some output.  You can generally ignore the messages about
-skipped tests due to optional features which can't be imported.  If a message
-is printed about a failed test or a traceback or core dump is produced,
-something is wrong.
-
-By default, tests are prevented from overusing resources like disk space and
-memory.  To enable these tests, run ``make buildbottest``.
-
-If any tests fail, you can re-run the failing test(s) in verbose mode.  For
-example, if ``test_os`` and ``test_gdb`` failed, you can run::
-
-    make test TESTOPTS="-v test_os test_gdb"
-
-If the failure persists and appears to be a problem with Python rather than
-your environment, you can `file a bug report
-<https://github.com/python/cpython/issues>`_ and include relevant output from
-that command to show the issue.
-
-See `Running & Writing Tests <https://devguide.python.org/testing/run-write-tests.html>`_
-for more on running tests.
-
-Installing multiple versions
-----------------------------
-
-On Unix and Mac systems if you intend to install multiple versions of Python
-using the same installation prefix (``--prefix`` argument to the configure
-script) you must take care that your primary python executable is not
-overwritten by the installation of a different version.  All files and
-directories installed using ``make altinstall`` contain the major and minor
-version and can thus live side-by-side.  ``make install`` also creates
-``${prefix}/bin/python3`` which refers to ``${prefix}/bin/python3.X``.  If you
-intend to install multiple versions using the same prefix you must decide which
-version (if any) is your "primary" version.  Install that version using
-``make install``.  Install all other versions using ``make altinstall``.
-
-For example, if you want to install Python 2.7, 3.6, and 3.15 with 3.15 being the
-primary version, you would execute ``make install`` in your 3.15 build directory
-and ``make altinstall`` in the others.
-
-
-Release Schedule
+Not measured yet
 ----------------
 
-See `PEP 826 <https://peps.python.org/pep-0826/>`__ for Python 3.16 release details.
+These branches have no recorded benchmark results, so they are ideas rather
+than achieved improvements.
+
+- **Binary codecs:** `unhexlify-speed`_ (hex decoding),
+  `base85-decode-speed`_ (Base85 and Ascii85 decoding) and `base64-simd`_.
+  Open upstream pull requests already cover base64
+  (`162829 <https://github.com/python/cpython/pull/162829>`_ and
+  `162443 <https://github.com/python/cpython/pull/162443>`_).
+- **Faster imports:** the ``perf/*`` branches load fewer modules in
+  ``email``, ``traceback`` and ``dataclasses``, and do less work in
+  ``importlib`` and ``inspect``.
+- **Experiments:** the ``experiment/*`` branches try changes to ``marshal``,
+  import locks, dataclasses, named tuples and code objects.
+- **More text loops:** `vec/ascii-runs`_ speeds up UTF-8 encoding,
+  normalization and escape decoding for mostly ASCII text.
+
+See `all branches <https://github.com/artemisart/cpython/branches/all>`_.
+The other ``vec/*`` branches are mostly the separate parts of ``vec/all``, and
+most of the remaining ones are old copies of upstream work.
 
 
-Copyright and License Information
----------------------------------
+Building a branch
+-----------------
 
+On Linux and macOS, for example::
+
+    git clone --branch nfc-latin1-fast-path https://github.com/artemisart/cpython
+    cd cpython
+    ./configure --enable-optimizations
+    make
+    make test
+
+For other platforms and options, see the `upstream README
+<https://github.com/python/cpython/blob/main/README.rst>`_ and the
+`Developer's Guide <https://devguide.python.org/>`_.
+
+
+Copyright and license
+---------------------
 
 Copyright © 2001 Python Software Foundation.  All rights reserved.
 
-Copyright © 2000 BeOpen.com.  All rights reserved.
+This fork keeps the CPython license. See `LICENSE <LICENSE>`_ for the full
+text, the other copyright holders and the history of the software.
 
-Copyright © 1995-2001 Corporation for National Research Initiatives.  All
-rights reserved.
 
-Copyright © 1991-1995 Stichting Mathematisch Centrum.  All rights reserved.
-
-See the `LICENSE <https://github.com/python/cpython/blob/main/LICENSE>`_ for
-information on the history of this software, terms & conditions for usage, and a
-DISCLAIMER OF ALL WARRANTIES.
-
-This Python distribution contains *no* GNU General Public License (GPL) code,
-so it may be used in proprietary projects.  There are interfaces to some GNU
-code but these are entirely optional.
-
-All trademarks referenced herein are property of their respective holders.
+.. _nfc-latin1-fast-path: https://github.com/artemisart/cpython/tree/nfc-latin1-fast-path
+.. _claude/project-thread-67bs20: https://github.com/artemisart/cpython/tree/claude/project-thread-67bs20
+.. _vec/all: https://github.com/artemisart/cpython/tree/vec/all
+.. _inline-long-from-long-for-iter-range: https://github.com/artemisart/cpython/tree/inline-long-from-long-for-iter-range
+.. _pgo-long-inputs: https://github.com/artemisart/cpython/tree/pgo-long-inputs
+.. _unhexlify-speed: https://github.com/artemisart/cpython/tree/unhexlify-speed
+.. _base85-decode-speed: https://github.com/artemisart/cpython/tree/base85-decode-speed
+.. _base64-simd: https://github.com/artemisart/cpython/tree/base64-simd
+.. _vec/ascii-runs: https://github.com/artemisart/cpython/tree/vec/ascii-runs
