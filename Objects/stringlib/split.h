@@ -326,40 +326,66 @@ STRINGLIB(rsplit)(PyObject* str_obj,
     return NULL;
 }
 
-/* Same as STRINGLIB_ISLINEBREAK(), but without table lookup or branch, so
-   that the compiler can vectorize a loop that calls it. */
-Py_LOCAL_INLINE(int)
-STRINGLIB(is_linebreak_block)(STRINGLIB_CHAR c)
-{
-#if STRINGLIB_IS_UNICODE
-    int r = ((STRINGLIB_CHAR)(c - 0x0a) < 4) | ((STRINGLIB_CHAR)(c - 0x1c) < 3)
-            | (c == 0x85);
-#  if STRINGLIB_SIZEOF_CHAR > 1
-    r |= (c == 0x2028) | (c == 0x2029);
-#  endif
-    return r;
-#else
-    return STRINGLIB_ISLINEBREAK(c);
-#endif
-}
-
-#define SPLITLINES_BLOCK 16
-
 /* Return the index of the first line break at or after i, or str_len. */
 Py_LOCAL_INLINE(Py_ssize_t)
 STRINGLIB(find_linebreak)(const STRINGLIB_CHAR* str, Py_ssize_t i,
                           Py_ssize_t str_len)
 {
-    /* Skip blocks without line break.  The inner loop has a constant trip
-       count and no early exit, so that the compiler vectorizes it. */
-    while (str_len - i >= SPLITLINES_BLOCK) {
-        int found = 0;
-        for (int k = 0; k < SPLITLINES_BLOCK; k++)
-            found |= STRINGLIB(is_linebreak_block)(str[i + k]);
-        if (found)
-            break;
-        i += SPLITLINES_BLOCK;
+#if STRINGLIB_SIZEOF_CHAR < 4
+    /* Skip 8 bytes at a time if they contain no character that may be a line
+       break.  HAS_ZERO(x) is true if a character of x is 0.  It and the
+       comparison with 0x20 have no false positive for the whole word. */
+    const Py_ssize_t step = 8 / STRINGLIB_SIZEOF_CHAR;
+#  if STRINGLIB_SIZEOF_CHAR == 1
+    const uint64_t ones = 0x0101010101010101ULL;
+#  else
+    const uint64_t ones = 0x0001000100010001ULL;
+#  endif
+    const uint64_t high = ones << (8 * STRINGLIB_SIZEOF_CHAR - 1);
+#  define HAS_ZERO(x) (((x) - ones) & ~(x) & high)
+    while (str_len - i >= step) {
+        uint64_t w, found;
+        memcpy(&w, str + i, sizeof(w));
+#  if STRINGLIB_IS_UNICODE
+        /* All line breaks below 0x80 are control characters. */
+        found = ((w - 0x20 * ones) & ~w & high) | HAS_ZERO(w ^ 0x85 * ones);
+#    if STRINGLIB_SIZEOF_CHAR > 1
+        /* U+2028 and U+2029 */
+        found |= HAS_ZERO((w | ones) ^ 0x2029 * ones);
+#    endif
+#  else
+        found = HAS_ZERO(w ^ '\n' * ones) | HAS_ZERO(w ^ '\r' * ones);
+#  endif
+        if (!found) {
+            i += step;
+            continue;
+        }
+        for (Py_ssize_t end = i + step; i < end; i++) {
+            if (STRINGLIB_ISLINEBREAK(str[i])) {
+                return i;
+            }
+        }
     }
+#  undef HAS_ZERO
+#else
+    /* Skip blocks without line break.  The inner loop has a constant trip
+       count and no early exit, so that the compiler vectorizes it.  With 16
+       characters GCC unrolls it completely instead. */
+    while (str_len - i >= 32) {
+        Py_UCS4 found = 0;
+        for (int k = 0; k < 32; k++) {
+            Py_UCS4 c = str[i + k];
+            Py_UCS4 control = c < 0x20 ? 1 : 0;
+            Py_UCS4 nel = c == 0x85 ? 1 : 0;
+            Py_UCS4 separator = (c | 1) == 0x2029 ? 1 : 0;
+            found |= control | nel | separator;
+        }
+        if (found) {
+            break;
+        }
+        i += 32;
+    }
+#endif
     while (i < str_len && !STRINGLIB_ISLINEBREAK(str[i]))
         i++;
     return i;
