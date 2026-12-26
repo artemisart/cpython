@@ -3,28 +3,57 @@
 #include "pycore_bytes_methods.h"
 
 /* A table lookup per byte cannot be vectorized.  Use range arithmetic
-   instead, and test blocks of BLOCK bytes with a constant trip count and no
-   early exit inside the block: the compiler then vectorizes the block
-   whatever a profile says about the length of the inputs. */
-#define BLOCK 64
-#define IS_UPPER(c) ((unsigned char)((c) - 'A') < 26)
-#define IS_LOWER(c) ((unsigned char)((c) - 'a') < 26)
-#define IS_ALPHA(c) ((unsigned char)(((c) | 0x20) - 'a') < 26)
-#define IS_DIGIT(c) ((unsigned char)((c) - '0') < 10)
-#define IS_SPACE(c) (((unsigned char)((c) - 9) < 5) | ((c) == ' '))
-#define IS_NOT_PRINTABLE(c) ((unsigned char)((c) - 0x20) >= 0x5f)
-#define IS_NOT_ALNUM(c) (!IS_ALPHA(c) & !IS_DIGIT(c))
+   instead, on blocks of BLOCK bytes with a constant trip count and no early
+   exit inside the block: the compiler then vectorizes the block whatever a
+   profile says about the length of the inputs.
 
-/* Define NAME(p, len), which returns 0 if BAD(c) holds for any of the len
-   bytes at p, and 1 otherwise.  The last block overlaps the previous one if
-   len is not a multiple of BLOCK. */
-#define DEFINE_ALL(NAME, BAD)                                               \
+   MSVC only vectorizes simple loops over bytes: no "|" or "&" of two
+   comparisons, one range check per loop, and a conditional expression whose
+   operands are unsigned char instead of arithmetic on the result of a
+   comparison.  Hence the short separate loops below. */
+#define BLOCK 64
+#define CASE_BLOCK 32
+#define IN_RANGE(c, first, count) ((unsigned char)((c) - (first)) < (count))
+#define IS_UPPER(c) IN_RANGE(c, 'A', 26)
+#define IS_LOWER(c) IN_RANGE(c, 'a', 26)
+#define IS_ALPHA(c) IN_RANGE((c) | 0x20, 'a', 26)
+#define IS_PRINTABLE(c) IN_RANGE(c, 0x20, 0x5f)
+
+/* Loops that set bad[j] to 0 if q[j] passes the test, else to non-zero. */
+#define FOR_BLOCK for (int j = 0; j < BLOCK; j++)
+#define SET_BAD_UNLESS_IN_RANGE(src, first, count)                          \
+    FOR_BLOCK {                                                             \
+        unsigned char d = (unsigned char)((src)[j] - (first));              \
+        bad[j] = d < (count) ? (unsigned char)0 : d;                        \
+    }
+#define CLEAR_BAD_IF_IN_RANGE(src, first, count)                            \
+    FOR_BLOCK {                                                             \
+        unsigned char d = (unsigned char)((src)[j] - (first));              \
+        bad[j] = d < (count) ? (unsigned char)0 : bad[j];                   \
+    }
+/* first must not be 0 */
+#define SET_BAD_IF_IN_RANGE(src, first, count)                              \
+    FOR_BLOCK {                                                             \
+        unsigned char c = (src)[j];                                         \
+        bad[j] = IN_RANGE(c, first, count) ? c : (unsigned char)0;          \
+    }
+#define SET_BAD_UNLESS_ALPHA(src)                                           \
+    FOR_BLOCK {                                                             \
+        bad[j] = (src)[j] | 0x20;                                           \
+    }                                                                       \
+    SET_BAD_UNLESS_IN_RANGE(bad, 'a', 26)
+
+/* Define NAME(p, len), which returns 1 if all of the len bytes at p pass the
+   test, and 0 otherwise.  IS_GOOD(c) tests one byte, and the last argument is
+   a sequence of the loops above that tests the block at q.  The last block
+   overlaps the previous one if len is not a multiple of BLOCK. */
+#define DEFINE_ALL(NAME, IS_GOOD, TEST_BLOCK)                               \
 static int                                                                  \
 NAME(const unsigned char *p, Py_ssize_t len)                                \
 {                                                                           \
     if (len < BLOCK) {                                                      \
         for (Py_ssize_t i = 0; i < len; i++) {                              \
-            if (BAD(p[i])) {                                                \
+            if (!IS_GOOD(p[i])) {                                           \
                 return 0;                                                   \
             }                                                               \
         }                                                                   \
@@ -32,24 +61,37 @@ NAME(const unsigned char *p, Py_ssize_t len)                                \
     }                                                                       \
     for (Py_ssize_t i = 0; i < len; i += BLOCK) {                           \
         const unsigned char *q = p + (len - i >= BLOCK ? i : len - BLOCK);  \
-        unsigned char bad = 0;                                              \
-        for (int j = 0; j < BLOCK; j++) {                                   \
-            bad |= BAD(q[j]);                                               \
+        unsigned char bad[BLOCK], any_bad = 0;                              \
+        TEST_BLOCK                                                          \
+        FOR_BLOCK {                                                         \
+            any_bad |= bad[j];                                              \
         }                                                                   \
-        if (bad) {                                                          \
+        if (any_bad) {                                                      \
             return 0;                                                       \
         }                                                                   \
     }                                                                       \
     return 1;                                                               \
 }
 
-DEFINE_ALL(all_space, !IS_SPACE)
-DEFINE_ALL(all_alpha, !IS_ALPHA)
-DEFINE_ALL(all_alnum, IS_NOT_ALNUM)
-DEFINE_ALL(all_digit, !IS_DIGIT)
-DEFINE_ALL(all_printable, IS_NOT_PRINTABLE)
-DEFINE_ALL(none_upper, IS_UPPER)
-DEFINE_ALL(none_lower, IS_LOWER)
+#define IS_NOT_UPPER(c) (!Py_ISUPPER(c))
+#define IS_NOT_LOWER(c) (!Py_ISLOWER(c))
+
+DEFINE_ALL(all_space, Py_ISSPACE,
+           SET_BAD_UNLESS_IN_RANGE(q, '\t', 5)
+           CLEAR_BAD_IF_IN_RANGE(q, ' ', 1))
+DEFINE_ALL(all_alpha, Py_ISALPHA,
+           SET_BAD_UNLESS_ALPHA(q))
+DEFINE_ALL(all_alnum, Py_ISALNUM,
+           SET_BAD_UNLESS_ALPHA(q)
+           CLEAR_BAD_IF_IN_RANGE(q, '0', 10))
+DEFINE_ALL(all_digit, Py_ISDIGIT,
+           SET_BAD_UNLESS_IN_RANGE(q, '0', 10))
+DEFINE_ALL(all_printable, IS_PRINTABLE,
+           SET_BAD_UNLESS_IN_RANGE(q, 0x20, 0x5f))
+DEFINE_ALL(none_upper, IS_NOT_UPPER,
+           SET_BAD_IF_IN_RANGE(q, 'A', 26))
+DEFINE_ALL(none_lower, IS_NOT_LOWER,
+           SET_BAD_IF_IN_RANGE(q, 'a', 26))
 
 PyDoc_STRVAR_shared(_Py_isspace__doc__,
 "B.isspace() -> bool\n\
@@ -278,13 +320,21 @@ Return a copy of B with all ASCII characters converted to lowercase.");
 void
 _Py_bytes_lower(char *result, const char *cptr, Py_ssize_t len)
 {
-    Py_ssize_t i;
+    Py_ssize_t i = 0;
 
-    _Py_VECTORIZE_LOOP
-    for (i = 0; i < len; i++) {
-        /* Not a table lookup, so that compilers can vectorize the loop. */
-        unsigned char c = (unsigned char) cptr[i];
-        result[i] = c ^ (((unsigned char)(c - 'A') < 26) << 5);
+    /* Not a table lookup, so that compilers can vectorize the inner loop.
+       The blocks are small because many strings are short, but with less than
+       32 bytes GCC unrolls the loop completely instead. */
+    for (; len - i >= CASE_BLOCK; i += CASE_BLOCK) {
+        unsigned char tmp[CASE_BLOCK];
+        for (int j = 0; j < CASE_BLOCK; j++) {
+            unsigned char c = (unsigned char)cptr[i + j];
+            tmp[j] = IS_UPPER(c) ? (unsigned char)(c + 0x20) : c;
+        }
+        memcpy(result + i, tmp, CASE_BLOCK);
+    }
+    for (; i < len; i++) {
+        result[i] = Py_TOLOWER((unsigned char) cptr[i]);
     }
 }
 
@@ -297,13 +347,21 @@ Return a copy of B with all ASCII characters converted to uppercase.");
 void
 _Py_bytes_upper(char *result, const char *cptr, Py_ssize_t len)
 {
-    Py_ssize_t i;
+    Py_ssize_t i = 0;
 
-    _Py_VECTORIZE_LOOP
-    for (i = 0; i < len; i++) {
-        /* Not a table lookup, so that compilers can vectorize the loop. */
-        unsigned char c = (unsigned char) cptr[i];
-        result[i] = c ^ (((unsigned char)(c - 'a') < 26) << 5);
+    /* Not a table lookup, so that compilers can vectorize the inner loop.
+       The blocks are small because many strings are short, but with less than
+       32 bytes GCC unrolls the loop completely instead. */
+    for (; len - i >= CASE_BLOCK; i += CASE_BLOCK) {
+        unsigned char tmp[CASE_BLOCK];
+        for (int j = 0; j < CASE_BLOCK; j++) {
+            unsigned char c = (unsigned char)cptr[i + j];
+            tmp[j] = IS_LOWER(c) ? (unsigned char)(c - 0x20) : c;
+        }
+        memcpy(result + i, tmp, CASE_BLOCK);
+    }
+    for (; i < len; i++) {
+        result[i] = Py_TOUPPER((unsigned char) cptr[i]);
     }
 }
 
@@ -364,14 +422,18 @@ _Py_bytes_swapcase(char *result, const char *s, Py_ssize_t len)
 {
     Py_ssize_t i = 0;
 
-    /* Flip bit 5 of every letter.  Fixed-size blocks through a local buffer
-       are vectorized whatever a profile says about the length of the input
-       and whether result and s overlap. */
+    /* Fixed-size blocks through a local buffer are vectorized whatever a
+       profile says about the length of the input and whether result and s
+       overlap. */
     for (; len - i >= BLOCK; i += BLOCK) {
         unsigned char tmp[BLOCK];
-        for (int j = 0; j < BLOCK; j++) {
+        FOR_BLOCK {
             unsigned char c = (unsigned char)s[i + j];
-            tmp[j] = c ^ (IS_ALPHA(c) << 5);
+            tmp[j] = IS_LOWER(c) ? (unsigned char)(c - 0x20) : c;
+        }
+        FOR_BLOCK {
+            unsigned char c = (unsigned char)s[i + j];
+            tmp[j] = IS_UPPER(c) ? (unsigned char)(c + 0x20) : tmp[j];
         }
         memcpy(result + i, tmp, BLOCK);
     }
@@ -803,6 +865,27 @@ repr_count_block(const unsigned char *s, int n, repr_counts *counts)
     counts->whitespace += ws;
 }
 
+/* Return 1 if repr() copies all of the n bytes at s, a multiple of 8, as they
+   are.  Works on 8 bytes at a time: a high bit is set in the result if one of
+   the bytes is at least 0x7f, less than ' ', or equal to a quote or a
+   backslash.  This is much faster than counting them if the compiler does not
+   vectorize repr_count_block(), or for short strings. */
+static inline Py_ALWAYS_INLINE int
+repr_is_plain(const unsigned char *s, int n)
+{
+    const uint64_t ones = 0x0101010101010101ULL;
+    uint64_t found = 0;
+    for (int i = 0; i < n; i += 8) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        found |= w | (w + ones) | (w - ' ' * ones)
+                 | ((w ^ '\'' * ones) - ones)
+                 | ((w ^ '"' * ones) - ones)
+                 | ((w ^ '\\' * ones) - ones);
+    }
+    return !(found & 0x80 * ones);
+}
+
 /* Return size + the length of the repr() of an ASCII string or of a bytes
    object, without the quotes.  Set *squotes and *dquotes to the number of
    quote characters.  Return -1 if the result does not fit in Py_ssize_t. */
@@ -814,7 +897,12 @@ _Py_bytes_repr_size(const char *data, Py_ssize_t len, Py_ssize_t size,
     repr_counts counts = {0};
     Py_ssize_t i = 0;
     for (; len - i >= REPR_BLOCK; i += REPR_BLOCK) {
-        repr_count_block(s + i, REPR_BLOCK, &counts);
+        if (!repr_is_plain(s + i, REPR_BLOCK)) {
+            repr_count_block(s + i, REPR_BLOCK, &counts);
+        }
+    }
+    while (len - i >= 8 && repr_is_plain(s + i, 8)) {
+        i += 8;
     }
     repr_count_block(s + i, (int)(len - i), &counts);
     *squotes = counts.squotes;
