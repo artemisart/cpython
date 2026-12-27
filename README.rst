@@ -79,8 +79,101 @@ were each compared with their own baseline, so the numbers cannot be added up.
 Two identical builds differed by 0.8% in the second comparison, and by 1 to 2
 points on the 20 programs in the first, so the small averages are close to the
 noise. In the second step, ``spectral_norm`` was 3% slower, and
-``comprehensions`` and ``json_loads`` 2% slower. These changes have not been
-measured on Linux or Windows.
+``comprehensions`` and ``json_loads`` 2% slower. On Linux and Windows, only
+int operations and small int programs have been measured (see below).
+
+Int operations by input size
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The int speedups depend mostly on the size of the numbers. Sizes are in digits
+of 30 bits, so 33 digits is about 1,000 bits. All builds use PGO and link-time
+optimization, and speedups are relative to upstream ``main`` (``f9c9b79``) on
+the same machine. Values below 1x are slower.
+
+**Big ints**, branch `claude/project-thread-67bs20`_. The new addition and
+subtraction loops start above 32 digits, and the new multiplication at 10.
+Apple M4 Pro, Clang 21:
+
+======================  =======  =========  =========  ==========  ============
+Operation               1 digit  10 digits  33 digits  100 digits  1,000 digits
+======================  =======  =========  =========  ==========  ============
+``x + y``               0.97x    0.94x      1.6x       3.3x        6.4x
+``x - y``               1.0x     1.0x       1.6x       3.1x        5.7x
+``x * y``               0.95x    1.3x       1.6x       2.0x        2.2x
+``x * x``               0.99x    1.4x       1.3x       1.6x        1.6x
+``x & y``               0.98x    1.2x       1.5x       2.2x        3.1x
+``x.to_bytes()``        0.96x    1.5x       3.5x       5.9x        11x
+``int.from_bytes(x)``   1.0x     1.2x       1.8x       3.8x        7.8x
+======================  =======  =========  =========  ==========  ============
+
+The gains are smaller on x86-64 Linux with GCC 13 (AMD EPYC), and some
+operations get slower:
+
+======================  =======  =========  =========  ==========  ============
+Operation               1 digit  10 digits  33 digits  100 digits  1,000 digits
+======================  =======  =========  =========  ==========  ============
+``x + y``               0.94x    0.96x      1.3x       1.7x        2.4x
+``x - y``               1.0x     0.96x      1.6x       2.4x        3.4x
+``x * y``               0.98x    0.92x      1.0x       1.2x        1.4x
+``x * x``               0.98x    0.80x      0.59x      0.72x       0.80x
+``x & y``               1.3x     1.0x       0.93x      0.83x       0.74x
+``x.to_bytes()``        1.0x     1.2x       1.7x       2.0x        2.4x
+``int.from_bytes(x)``   1.0x     1.2x       1.8x       3.1x        4.8x
+======================  =======  =========  =========  ==========  ============
+
+Known slowdowns:
+
+- Squaring runs at 0.57x to 0.94x from 10 digits on x86-64 Linux with GCC and
+  Clang, and at 0.67x to 1.0x on ARM Linux. The new code replaces a shortcut
+  that upstream has for ``x * x``. This makes ``pow()`` with 1,024 to 4,096-bit
+  numbers 5% to 12% slower there. On the M4 and with MSVC it is 5% to 17%
+  faster.
+- Additions and subtractions where one carry runs through the whole number run
+  at 0.72x to 0.92x at 33 digits on every machine.
+- ``to_bytes(signed=True)`` of negative numbers runs at 0.67x to 0.86x on the
+  M4 from 32 digits.
+
+**Small ints**, branch `inline-long-from-long-for-iter-range`_. Range over the
+M4 Pro and x86-64 Linux with GCC and Clang:
+
+==============  ==============  ==============  ==============  ==============
+Operation       1 digit         2 digits        4 digits        100 digits
+==============  ==============  ==============  ==============  ==============
+``x + y``       1.4x to 1.6x    1.2x to 1.3x    1.1x            0.90x to 1.0x
+``x - y``       1.0x to 1.3x    1.3x to 1.4x    1.1x to 1.2x    1.0x
+``x * y``       1.4x to 1.8x    1.1x to 1.2x    1.1x            1.0x
+``x >> 7``      1.5x to 1.7x    1.5x to 1.6x    0.97x to 1.1x   1.0x
+``x & y``       1.1x to 1.5x    1.0x to 1.1x    0.98x to 1.1x   0.91x to 1.0x
+==============  ==============  ==============  ==============  ==============
+
+On the M4 this makes CRC-32 written in Python 1.31x faster, n queens 1.22x and
+the Collatz sequence 1.17x. This branch does not compile with MSVC, because of
+``void *`` arithmetic in ``Modules/_json.c``. With that line fixed, ``&``,
+``|`` and ``^`` on 1-digit ints run at about 0.65x with MSVC, while the other
+operators gain about as much as elsewhere.
+
+**Compared with upstream issue** `157742`_. Its three open pull requests
+(`157744`_, `157751`_ and `164656`_) mainly speed up other operations. Speedups
+at 1,000 digits, unless noted:
+
+=================================  ===========  =============  ================
+Operation                          Issue        Big-int        Both combined
+                                   157742       branch
+=================================  ===========  =============  ================
+Pi, 2,000 digits, M4               2.3x         1.1x           2.8x
+Pi, 2,000 digits, GCC              2.4x         1.0x           2.8x
+Fibonacci(30,000), M4              1.0x         4.6x           4.4x
+Fibonacci(30,000), GCC             1.0x         2.0x           2.0x
+``x >> 7``, M4                     6.0x         1.0x           5.8x
+``x // y``, y 1 digit less, M4     1.5x         0.98x          1.4x
+``x + y``, M4                      1.0x         6.4x           6.4x
+``x * y``, M4                      0.93x        2.2x           2.2x
+=================================  ===========  =============  ================
+
+Noise: over about 800 cases, two identical builds differ by less than 10% in
+95% of the cases on the M4, 12% with GCC on x86-64, 7% with MSVC, and 4% with
+Clang on x86-64 and on ARM Linux. On the M4, ``from_bytes()`` and ``x | y``
+differ by about 20% between identical builds for 1,000 digits.
 
 Longer inputs for PGO training
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -134,3 +227,7 @@ text, the other copyright holders and the history of the software.
 .. _base85-decode-speed: https://github.com/artemisart/cpython/tree/base85-decode-speed
 .. _base64-simd: https://github.com/artemisart/cpython/tree/base64-simd
 .. _vec/ascii-runs: https://github.com/artemisart/cpython/tree/vec/ascii-runs
+.. _157742: https://github.com/python/cpython/issues/157742
+.. _157744: https://github.com/python/cpython/pull/157744
+.. _157751: https://github.com/python/cpython/pull/157751
+.. _164656: https://github.com/python/cpython/pull/164656
