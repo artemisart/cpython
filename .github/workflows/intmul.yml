@@ -93,3 +93,4 @@ jobs:
             $(cat $v.path) tools/Tools/intbench/bench_int.py 1 5 > res/$v.$r.json || echo "fail $v"
           done; done
           for f in res/*.json; do echo "RES $f $(cat $f)"; done
+# split version, test skipped in PGO
