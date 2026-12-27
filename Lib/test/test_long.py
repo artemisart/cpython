@@ -1740,6 +1740,31 @@ class LongTest(unittest.TestCase):
         x2 = (MASK//2 + 1) * (MASK+1)
         self.assertEqual(x + x2, MASK * (MASK + 1))
 
+    def test_gradeschool_multiplication(self):
+        # x_mul() handles large operands in blocks of digits, with separate
+        # code for squares.  Compare with sums of products by single digits.
+        mask = (1 << SHIFT) - 1
+        def mul(a, b):
+            return sum((a * (b >> i & mask)) << i
+                       for i in range(0, b.bit_length(), SHIFT))
+
+        def values(n):
+            yield (1 << (SHIFT * n)) - 1
+            yield 1 << (SHIFT * n - 1)
+            yield random.getrandbits(SHIFT * n) | 1 << (SHIFT * n - 1)
+            # Only the lowest and the highest digit are not zero.
+            yield mask << (SHIFT * (n - 1)) | mask
+
+        for n in [*range(1, 34), KARATSUBA_CUTOFF, 2 * KARATSUBA_CUTOFF]:
+            for a in values(n):
+                with self.subTest(n=n, a=a):
+                    self.assertEqual(a * a, mul(a, a))
+                    self.assertEqual(-a * a, -(a * a))
+                for m in n, n + 1, n + 5, n + 8, 3 * n:
+                    for b in values(m):
+                        with self.subTest(n=n, m=m, a=a, b=b):
+                            self.assertEqual(a * b, mul(a, b))
+
     def test_karatsuba_single_digit_parts(self):
         # gh-100687: k_mul() adds the halves of its operands with x_add(),
         # and those halves can be single digits.

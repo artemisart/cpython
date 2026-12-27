@@ -1,0 +1,2 @@
+Speed up multiplication and squaring of :class:`int` values with more than
+about 240 bits. This also speeds up :func:`pow` with a large modulus.
