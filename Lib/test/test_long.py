@@ -1740,6 +1740,7 @@ class LongTest(unittest.TestCase):
         x2 = (MASK//2 + 1) * (MASK+1)
         self.assertEqual(x + x2, MASK * (MASK + 1))
 
+    @support.skip_if_pgo_task
     def test_gradeschool_multiplication(self):
         # x_mul() handles large operands in blocks of digits, with separate
         # code for squares.  Compare with sums of products by single digits.
