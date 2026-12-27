@@ -4244,75 +4244,60 @@ long_sub_method(PyObject *a, PyObject *b)
 }
 
 
-/* For operands of at least this many digits, x_mul() adds up the digit
- * products in 64-bit columns without a serial carry chain.  Below it the
- * plain loops are faster.
+/* x_mul() adds up blocks of XMUL_ROWS digits of a times XMUL_COLS digits of b
+ * in 64-bit columns, without passing a carry from one column to the next, so
+ * that compilers can vectorize the additions.  The sizes are constant, so the
+ * loops do not depend on the size of the operands.  A column holds at most
+ * XMUL_ROWS products, which may be doubled, plus a digit and a carry:
+ * 14 * (2**30 - 1)**2 + 2**36 < 2**64.
  */
-#define XMUL_TILE_CUTOFF 10
-/* Digits of b handled together, a fixed count so that the inner loop does not
- * depend on the length of b, and rows of a added up before carries have to be
- * resolved.  A column holds at most XMUL_TILE_ROWS products plus a carry:
- * 15 * (2**30 - 1)**2 + 2**35 < 2**64.
- */
-#define XMUL_TILE_COLS 16
-#define XMUL_TILE_ROWS 15
+#define XMUL_ROWS 7
+#define XMUL_COLS 8
+/* Below this size, the plain loop is faster than blocks. */
+#define XMUL_BLOCK_CUTOFF 8
 
-/* z[0:size_a+size_b] = a[0:size_a] * b[0:size_b] (z is not initialized).
- * The product is cut into tiles of XMUL_TILE_ROWS digits of a times
- * XMUL_TILE_COLS digits of b.  A tile is added up in 64-bit columns, which
- * the compiler can do without a dependency between the columns, and then
- * added into z with a single pass of carries.
- * Returns -1 if interrupted by a signal handler that raised.
+/* z += a[0:XMUL_ROWS] * b[0:XMUL_COLS], or twice that if shift is 1.
+ * The carry stops inside z, because z never exceeds the final product.
  */
-Py_NO_INLINE static int
-x_mul_tiles(digit *z, const digit *a, Py_ssize_t size_a,
-            const digit *b, Py_ssize_t size_b)
+static inline void
+x_mul_block(digit *z, const digit *a, const digit *b, int shift)
 {
-    memset(z, 0, (size_a + size_b) * sizeof(digit));
-    for (Py_ssize_t j = 0; j < size_b; j += XMUL_TILE_COLS) {
-        Py_ssize_t cols = Py_MIN(size_b - j, XMUL_TILE_COLS);
-        digit bb[XMUL_TILE_COLS];
-
-        SIGCHECK({
-                return -1;
-            });
-
-        /* A zero padded copy, so that the inner loop below has a constant
-         * trip count and cannot alias z. */
-        memcpy(bb, b + j, cols * sizeof(digit));
-        memset(bb + cols, 0, (XMUL_TILE_COLS - cols) * sizeof(digit));
-
-        for (Py_ssize_t i = 0; i < size_a; i += XMUL_TILE_ROWS) {
-            Py_ssize_t rows = Py_MIN(size_a - i, XMUL_TILE_ROWS);
-            uint64_t acc[XMUL_TILE_ROWS + XMUL_TILE_COLS] = {0};
-
-            for (Py_ssize_t r = 0; r < rows; r++) {
-                uint64_t f = a[i + r];
-                for (int c = 0; c < XMUL_TILE_COLS; c++) {
-                    acc[r + c] += f * bb[c];
-                }
-            }
-
-            /* Add the tile into z.  Only the first rows + cols - 1 columns
-             * can be non-zero, the rest is the carry. */
-            digit *pz = z + i + j;
-            uint64_t carry = 0;
-            Py_ssize_t k;
-            for (k = 0; k < rows + cols - 1; k++) {
-                carry += acc[k] + pz[k];
-                pz[k] = (digit)(carry & PyLong_MASK);
-                carry >>= PyLong_SHIFT;
-            }
-            /* The partial sums never exceed the final product, which fits
-             * into z, so this stops inside z. */
-            for (; carry; k++) {
-                carry += pz[k];
-                pz[k] = (digit)(carry & PyLong_MASK);
-                carry >>= PyLong_SHIFT;
-            }
+    uint64_t acc[XMUL_ROWS + XMUL_COLS] = {0};
+    for (int i = 0; i < XMUL_ROWS; i++) {
+        uint32_t f = (uint32_t)a[i] << shift;
+        for (int j = 0; j < XMUL_COLS; j++) {
+            acc[i + j] += (uint64_t)f * b[j];
         }
     }
-    return 0;
+
+    uint64_t carry = 0;
+    for (int i = 0; i < XMUL_ROWS + XMUL_COLS - 1; i++) {
+        carry += acc[i] + *z;
+        *z++ = (digit)(carry & PyLong_MASK);
+        carry >>= PyLong_SHIFT;
+    }
+    while (carry) {
+        carry += *z;
+        *z++ = (digit)(carry & PyLong_MASK);
+        carry >>= PyLong_SHIFT;
+    }
+}
+
+/* z += b[0:n] * f + carry, for f < 2**(PyLong_SHIFT + 1). */
+static inline void
+x_mul_row(digit *z, twodigits f, const digit *b, Py_ssize_t n, twodigits carry)
+{
+    for (Py_ssize_t i = 0; i < n; i++) {
+        carry += *z + b[i] * f;
+        *z++ = (digit)(carry & PyLong_MASK);
+        carry >>= PyLong_SHIFT;
+        assert(carry <= (PyLong_MASK << 1));
+    }
+    while (carry) {
+        carry += *z;
+        *z++ = (digit)(carry & PyLong_MASK);
+        carry >>= PyLong_SHIFT;
+    }
 }
 
 /* Grade school multiplication, ignoring the signs.
@@ -4330,72 +4315,70 @@ x_mul(PyLongObject *a, PyLongObject *b)
     if (z == NULL)
         return NULL;
 
-    if (size_a >= XMUL_TILE_CUTOFF) {
-        if (x_mul_tiles(z->long_value.ob_digit, a->long_value.ob_digit, size_a,
-                        b->long_value.ob_digit, size_b) < 0) {
-            Py_DECREF(z);
-            return NULL;
-        }
-        return long_normalize(z);
-    }
+    const digit *da = a->long_value.ob_digit;
+    const digit *db = b->long_value.ob_digit;
+    digit *dz = z->long_value.ob_digit;
 
     if (a == b) {
-        memset(z->long_value.ob_digit, 0, _PyLong_DigitCount(z) * sizeof(digit));
+        memset(dz, 0, (size_a + size_b) * sizeof(digit));
         /* Efficient squaring per HAC, Algorithm 14.16:
          * https://cacr.uwaterloo.ca/hac/about/chap14.pdf
          * Gives slightly less than a 2x speedup when a == b,
          * via exploiting that each entry in the multiplication
          * pyramid appears twice (except for the size_a squares).
          */
-        digit *paend = a->long_value.ob_digit + size_a;
-        for (i = 0; i < size_a; ++i) {
-            twodigits carry;
-            twodigits f = a->long_value.ob_digit[i];
-            digit *pz = z->long_value.ob_digit + (i << 1);
-            digit *pa = a->long_value.ob_digit + i + 1;
+        for (i = 0; i < size_a; ) {
+            /* Rows i to i_end - 1 are done one by one up to column j, and in
+             * blocks from there.  The last rows are too short for blocks. */
+            Py_ssize_t i_end = size_a, j = size_a;
+            if (size_a - i >= XMUL_ROWS + XMUL_COLS) {
+                i_end = i + XMUL_ROWS;
+                j = i_end + (size_a - i_end) % XMUL_COLS;
+            }
 
             SIGCHECK({
                     Py_DECREF(z);
                     return NULL;
                 });
 
-            carry = *pz + f * f;
-            *pz++ = (digit)(carry & PyLong_MASK);
-            carry >>= PyLong_SHIFT;
-            assert(carry <= PyLong_MASK);
-
-            /* Now f is added in twice in each column of the
-             * pyramid it appears.  Same as adding f<<1 once.
-             */
-            f <<= 1;
-            while (pa < paend) {
-                carry += *pz + *pa++ * f;
-                *pz++ = (digit)(carry & PyLong_MASK);
-                carry >>= PyLong_SHIFT;
-                assert(carry <= (PyLong_MASK << 1));
+            for (Py_ssize_t k = j; k < size_a; k += XMUL_COLS) {
+                x_mul_block(dz + i + k, da + i, da + k, 1);
             }
-            if (carry) {
-                /* See comment below. pz points at the highest possible
-                 * carry position from the last outer loop iteration, so
-                 * *pz is at most 1.
-                 */
-                assert(*pz <= 1);
-                carry += *pz;
-                *pz = (digit)(carry & PyLong_MASK);
+            for (; i < i_end; i++) {
+                twodigits f = da[i];
+                twodigits carry = dz[2 * i] + f * f;
+                dz[2 * i] = (digit)(carry & PyLong_MASK);
                 carry >>= PyLong_SHIFT;
-                if (carry) {
-                    /* If there's still a carry, it must be into a position
-                     * that still holds a 0. Where the base
-                     ^ B is 1 << PyLong_SHIFT, the last add was of a carry no
-                     * more than 2*B - 2 to a stored digit no more than 1.
-                     * So the sum was no more than 2*B - 1, so the current
-                     * carry no more than floor((2*B - 1)/B) = 1.
-                     */
-                    assert(carry == 1);
-                    assert(pz[1] == 0);
-                    pz[1] = (digit)carry;
+                /* Now f is added in twice in each column of the
+                 * pyramid it appears.  Same as adding f<<1 once.
+                 */
+                x_mul_row(dz + 2 * i + 1, f << 1, da + i + 1, j - i - 1,
+                          carry);
+            }
+        }
+    }
+    else if (size_a >= XMUL_BLOCK_CUTOFF) {
+        memset(dz, 0, (size_a + size_b) * sizeof(digit));
+        /* The columns of b that do not fill a block, and the last rows,
+         * are done one by one. */
+        const Py_ssize_t j = size_b % XMUL_COLS;
+        for (i = 0; i + XMUL_ROWS <= size_a; i += XMUL_ROWS) {
+            SIGCHECK({
+                    Py_DECREF(z);
+                    return NULL;
+                });
+
+            for (Py_ssize_t k = j; k < size_b; k += XMUL_COLS) {
+                x_mul_block(dz + i + k, da + i, db + k, 0);
+            }
+            if (j) {
+                for (Py_ssize_t k = i; k < i + XMUL_ROWS; k++) {
+                    x_mul_row(dz + k, da[k], db, j, 0);
                 }
             }
+        }
+        for (; i < size_a; i++) {
+            x_mul_row(dz + i, da[i], db, size_b, 0);
         }
     }
     else {      /* a is not the same as b -- gradeschool int mult */
