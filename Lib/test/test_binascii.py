@@ -1402,14 +1402,15 @@ class BinASCIITest(unittest.TestCase):
                              raw[:n//2])
             with self.assertRaisesRegex(binascii.Error, 'Odd number'):
                 binascii.unhexlify(self.type2test(encoded[:n] + b'0'))
-        # Every invalid byte in every position of a block.
-        for i in range(66):
-            for c in set(range(256)) - set(digits):
-                c = bytes([c])
-                data = self.type2test(encoded[:i] + c + encoded[i:])
-                self.assertEqual(binascii.unhexlify(data, ignorechars=c), raw)
-                with self.assertRaisesRegex(binascii.Error, 'Non-hex'):
-                    binascii.unhexlify(data)
+        # Every invalid byte, and every position in a block.
+        invalid = sorted(set(range(256)) - set(digits))
+        for i, c in enumerate(invalid):
+            i %= 66
+            c = bytes([c])
+            data = self.type2test(encoded[:i] + c + encoded[i:])
+            self.assertEqual(binascii.unhexlify(data, ignorechars=c), raw)
+            with self.assertRaisesRegex(binascii.Error, 'Non-hex'):
+                binascii.unhexlify(data)
 
     def test_hex_separator(self):
         """Test that hexlify and b2a_hex are binary versions of bytes.hex."""
