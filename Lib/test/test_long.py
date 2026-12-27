@@ -1829,6 +1829,7 @@ class LongTest(unittest.TestCase):
                                              * (1 if x >= y else -1))
                             self.assertEqual(-x + y, -(x - y))
 
+    @support.skip_if_pgo_task
     def test_gradeschool_multiplication(self):
         # x_mul() handles large operands in blocks of digits, with separate
         # code for squares.  Compare with sums of products by single digits.
