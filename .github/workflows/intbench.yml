@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04-arm, macos-15, windows-2025]
+        os: [ubuntu-24.04-arm, windows-2025]
         name: [prs, all]
         include:
           - {name: prs, ref: f9c9b79e0aacd850a0b1e1d9e4ca3e9d755a36ab}
@@ -26,11 +26,11 @@ jobs:
       - uses: actions/checkout@v4
         with: {persist-credentials: false, ref: "${{ matrix.ref }}"}
       - uses: actions/checkout@v4
-        with: {persist-credentials: false, path: tools}
+        with: {persist-credentials: false, path: _bench}
       - shell: bash
         run: |
           p=${{ matrix.name }}; [ $p = interp ] && p=interp-msvc
-          git apply --ignore-whitespace tools/Tools/intbench/$p.patch && mv tools /tmp/tools-unused && git diff --stat
+          git apply --ignore-whitespace _bench/Tools/intbench/$p.patch && git diff --stat | tail -30
       - if: runner.os == 'Windows'
         shell: cmd
         run: PCbuild\build.bat -e -p x64 --no-tkinter --no-ssl --pgo
@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04-arm, macos-15, windows-2025]
+        os: [ubuntu-24.04-arm, windows-2025]
     name: bench-${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
