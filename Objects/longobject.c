@@ -4077,8 +4077,11 @@ long_sub_method(PyObject *a, PyObject *b)
  */
 #define XMUL_ROWS 7
 #define XMUL_COLS 8
-/* Below this size, the plain loop is faster than blocks. */
-#define XMUL_BLOCK_CUTOFF 8
+/* Below these sizes, the plain loop is faster than x_mul_large() and, for
+ * squares, than x_square().
+ */
+#define XMUL_LARGE_CUTOFF 8
+#define XMUL_SQUARE_CUTOFF 5
 
 /* z += a[0:XMUL_ROWS] * b[0:XMUL_COLS], or twice that if shift is 1.
  * The carry stops inside z, because z never exceeds the final product.
@@ -4166,7 +4169,7 @@ x_square(digit *z, const digit *a, Py_ssize_t size_a)
     return 0;
 }
 
-/* z = a * b, for z of size_a + size_b digits and size_a >= XMUL_BLOCK_CUTOFF.
+/* z = a * b, for z of size_a + size_b digits and size_a >= XMUL_LARGE_CUTOFF.
  * Returns -1 if error.
  */
 static Py_NO_INLINE int
@@ -4211,21 +4214,21 @@ x_mul(PyLongObject *a, PyLongObject *b)
     if (z == NULL)
         return NULL;
 
-    if (a == b) {
+    if (a == b && size_a >= XMUL_SQUARE_CUTOFF) {
         if (x_square(z->long_value.ob_digit, a->long_value.ob_digit,
                      size_a) < 0) {
             Py_DECREF(z);
             return NULL;
         }
     }
-    else if (size_a >= XMUL_BLOCK_CUTOFF) {
+    else if (size_a >= XMUL_LARGE_CUTOFF) {
         if (x_mul_large(z->long_value.ob_digit, a->long_value.ob_digit, size_a,
                         b->long_value.ob_digit, size_b) < 0) {
             Py_DECREF(z);
             return NULL;
         }
     }
-    else {      /* a is not the same as b -- gradeschool int mult */
+    else {      /* gradeschool int mult */
         for (i = 0; i < size_a; ++i) {
             twodigits carry = 0;
             twodigits f = a->long_value.ob_digit[i];
