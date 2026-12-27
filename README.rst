@@ -21,6 +21,31 @@ Length        Before   After    Speedup
 1,000         959 ns   26 ns    36x faster
 ============  =======  =======  ===========
 
+Hex decoding
+^^^^^^^^^^^^
+
+Branch: `claude/project-thread-simbx3`_, which replaces ``unhexlify-speed``
+
+``binascii.unhexlify()`` now decodes 32 digits at a time. Speedups are relative
+to upstream ``main`` (``4b15f54``). Values below 1x are slower. Apple M4 Pro
+with Clang 21, and x86-64 Linux (Xeon) with GCC 13:
+
+===================================  ======  ======
+Input                                M4      GCC
+===================================  ======  ======
+16 digits                            1.04x   1.05x
+32 digits                            1.4x    1.3x
+64 digits                            1.7x    1.7x
+128 digits                           2.5x    2.2x
+1,024 digits                         4.9x    3.9x
+1,048,576 digits                     7.4x    4.9x
+1,024 bytes, newline every 32 bytes  1.8x    1.5x
+1,024 bytes, ``:`` after every byte  0.90x   0.84x
+===================================  ======  ======
+
+Functions that the branch does not change differ by 4% to 11% between the two
+builds, so the 16-digit gains may be noise. Windows is not measured.
+
 Vectorized loops for strings, bytes and integers
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -191,9 +216,8 @@ Not measured yet
 These branches have no recorded benchmark results, so they are ideas rather
 than achieved improvements.
 
-- **Binary codecs:** `unhexlify-speed`_ (hex decoding),
-  `base85-decode-speed`_ (Base85 and Ascii85 decoding) and `base64-simd`_.
-  Open upstream pull requests already cover base64
+- **Binary codecs:** `base85-decode-speed`_ (Base85 and Ascii85 decoding) and
+  `base64-simd`_. Open upstream pull requests already cover base64
   (`162829 <https://github.com/python/cpython/pull/162829>`_ and
   `162443 <https://github.com/python/cpython/pull/162443>`_).
 - **Faster imports:** the ``perf/*`` branches load fewer modules in
@@ -223,7 +247,7 @@ text, the other copyright holders and the history of the software.
 .. _vec/all: https://github.com/artemisart/cpython/tree/vec/all
 .. _inline-long-from-long-for-iter-range: https://github.com/artemisart/cpython/tree/inline-long-from-long-for-iter-range
 .. _pgo-long-inputs: https://github.com/artemisart/cpython/tree/pgo-long-inputs
-.. _unhexlify-speed: https://github.com/artemisart/cpython/tree/unhexlify-speed
+.. _claude/project-thread-simbx3: https://github.com/artemisart/cpython/tree/claude/project-thread-simbx3
 .. _base85-decode-speed: https://github.com/artemisart/cpython/tree/base85-decode-speed
 .. _base64-simd: https://github.com/artemisart/cpython/tree/base64-simd
 .. _vec/ascii-runs: https://github.com/artemisart/cpython/tree/vec/ascii-runs
