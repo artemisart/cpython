@@ -17,7 +17,7 @@ def load(d):
 def main():
     best, runs = load(sys.argv[1])
     base = best['base']
-    names = [n for n in ("mul", "vec", "vec2", "interp", "prs", "all", "base2") if n in best]
+    names = [n for n in ("mul", "mul0", "vec", "vec2", "interp", "prs", "all", "base2") if n in best]
     print(sys.argv[2] if len(sys.argv) > 2 else sys.argv[1], '- rounds:', len(runs['base']))
     ops = collections.OrderedDict()
     for k in base:
