@@ -12,7 +12,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
         cc: [gcc, clang, msvc]
-        name: [base, mul, mul0, vec2, base2]
+        name: [base, mul, vec2, base2]
         exclude:
           - {os: ubuntu-24.04, cc: msvc}
           - {os: ubuntu-24.04-arm, cc: msvc}
@@ -23,7 +23,6 @@ jobs:
           - {name: base, ref: 4b15f5439ccc7b28080fd06145813575c38c1205}
           - {name: base2, ref: 4b15f5439ccc7b28080fd06145813575c38c1205}
           - {name: mul, ref: int-mul-blocks}
-          - {name: mul0, ref: 06622ab5e42ffff52f61543bd71273ca52056d50}
           - {name: vec2, ref: claude/project-thread-67bs20}
     name: ${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -80,7 +79,7 @@ jobs:
         with: {path: art, pattern: "${{ matrix.os }}-${{ matrix.cc }}-*"}
       - run: |
           mkdir -p /tmp/py res
-          for v in base mul mul0 vec2 base2; do
+          for v in base mul vec2 base2; do
             t=art/${{ matrix.os }}-${{ matrix.cc }}-$v/py.tgz
             if [ $RUNNER_OS = Windows ]; then
               mkdir -p src/PCbuild/$v; tar xzf $t -C src/PCbuild/$v; echo "./src/PCbuild/$v/python.exe" > $v.path
@@ -89,8 +88,8 @@ jobs:
             fi
           done
           (lscpu || true) | head -20
-          for r in 1 2 3 4 5 6; do for v in base mul mul0 vec2 base2; do
+          for r in 1 2 3 4 5 6; do for v in base mul vec2 base2; do
             $(cat $v.path) tools/Tools/intbench/bench_int.py 1 5 > res/$v.$r.json || echo "fail $v"
           done; done
           for f in res/*.json; do echo "RES $f $(cat $f)"; done
-# split version, test skipped in PGO
+# plain loop for small squares
