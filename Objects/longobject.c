@@ -4300,6 +4300,78 @@ x_mul_row(digit *z, twodigits f, const digit *b, Py_ssize_t n, twodigits carry)
     }
 }
 
+/* z = a * a, for z of 2 * size_a digits.  Returns -1 if error.
+ * This and x_mul_large() are not inlined, to keep x_mul() fast for small ints.
+ */
+static Py_NO_INLINE int
+x_square(digit *z, const digit *a, Py_ssize_t size_a)
+{
+    memset(z, 0, 2 * size_a * sizeof(digit));
+    /* Efficient squaring per HAC, Algorithm 14.16:
+     * https://cacr.uwaterloo.ca/hac/about/chap14.pdf
+     * Gives slightly less than a 2x speedup when a == b,
+     * via exploiting that each entry in the multiplication
+     * pyramid appears twice (except for the size_a squares).
+     */
+    for (Py_ssize_t i = 0; i < size_a; ) {
+        /* Rows i to i_end - 1 are done one by one up to column j, and in
+         * blocks from there.  The last rows are too short for blocks. */
+        Py_ssize_t i_end = size_a, j = size_a;
+        if (size_a - i >= XMUL_ROWS + XMUL_COLS) {
+            i_end = i + XMUL_ROWS;
+            j = i_end + (size_a - i_end) % XMUL_COLS;
+        }
+
+        SIGCHECK({ return -1; });
+
+        for (Py_ssize_t k = j; k < size_a; k += XMUL_COLS) {
+            x_mul_block(z + i + k, a + i, a + k, 1);
+        }
+        for (; i < i_end; i++) {
+            twodigits f = a[i];
+            twodigits carry = z[2 * i] + f * f;
+            z[2 * i] = (digit)(carry & PyLong_MASK);
+            carry >>= PyLong_SHIFT;
+            /* Now f is added in twice in each column of the
+             * pyramid it appears.  Same as adding f<<1 once.
+             */
+            x_mul_row(z + 2 * i + 1, f << 1, a + i + 1, j - i - 1,
+                      carry);
+        }
+    }
+    return 0;
+}
+
+/* z = a * b, for z of size_a + size_b digits and size_a >= XMUL_BLOCK_CUTOFF.
+ * Returns -1 if error.
+ */
+static Py_NO_INLINE int
+x_mul_large(digit *z, const digit *a, Py_ssize_t size_a,
+            const digit *b, Py_ssize_t size_b)
+{
+    memset(z, 0, (size_a + size_b) * sizeof(digit));
+    /* The columns of b that do not fill a block, and the last rows,
+     * are done one by one. */
+    const Py_ssize_t j = size_b % XMUL_COLS;
+    Py_ssize_t i;
+    for (i = 0; i + XMUL_ROWS <= size_a; i += XMUL_ROWS) {
+        SIGCHECK({ return -1; });
+
+        for (Py_ssize_t k = j; k < size_b; k += XMUL_COLS) {
+            x_mul_block(z + i + k, a + i, b + k, 0);
+        }
+        if (j) {
+            for (Py_ssize_t k = i; k < i + XMUL_ROWS; k++) {
+                x_mul_row(z + k, a[k], b, j, 0);
+            }
+        }
+    }
+    for (; i < size_a; i++) {
+        x_mul_row(z + i, a[i], b, size_b, 0);
+    }
+    return 0;
+}
+
 /* Grade school multiplication, ignoring the signs.
  * Returns the absolute value of the product, or NULL if error.
  */
@@ -4315,70 +4387,18 @@ x_mul(PyLongObject *a, PyLongObject *b)
     if (z == NULL)
         return NULL;
 
-    const digit *da = a->long_value.ob_digit;
-    const digit *db = b->long_value.ob_digit;
-    digit *dz = z->long_value.ob_digit;
-
     if (a == b) {
-        memset(dz, 0, (size_a + size_b) * sizeof(digit));
-        /* Efficient squaring per HAC, Algorithm 14.16:
-         * https://cacr.uwaterloo.ca/hac/about/chap14.pdf
-         * Gives slightly less than a 2x speedup when a == b,
-         * via exploiting that each entry in the multiplication
-         * pyramid appears twice (except for the size_a squares).
-         */
-        for (i = 0; i < size_a; ) {
-            /* Rows i to i_end - 1 are done one by one up to column j, and in
-             * blocks from there.  The last rows are too short for blocks. */
-            Py_ssize_t i_end = size_a, j = size_a;
-            if (size_a - i >= XMUL_ROWS + XMUL_COLS) {
-                i_end = i + XMUL_ROWS;
-                j = i_end + (size_a - i_end) % XMUL_COLS;
-            }
-
-            SIGCHECK({
-                    Py_DECREF(z);
-                    return NULL;
-                });
-
-            for (Py_ssize_t k = j; k < size_a; k += XMUL_COLS) {
-                x_mul_block(dz + i + k, da + i, da + k, 1);
-            }
-            for (; i < i_end; i++) {
-                twodigits f = da[i];
-                twodigits carry = dz[2 * i] + f * f;
-                dz[2 * i] = (digit)(carry & PyLong_MASK);
-                carry >>= PyLong_SHIFT;
-                /* Now f is added in twice in each column of the
-                 * pyramid it appears.  Same as adding f<<1 once.
-                 */
-                x_mul_row(dz + 2 * i + 1, f << 1, da + i + 1, j - i - 1,
-                          carry);
-            }
+        if (x_square(z->long_value.ob_digit, a->long_value.ob_digit,
+                     size_a) < 0) {
+            Py_DECREF(z);
+            return NULL;
         }
     }
     else if (size_a >= XMUL_BLOCK_CUTOFF) {
-        memset(dz, 0, (size_a + size_b) * sizeof(digit));
-        /* The columns of b that do not fill a block, and the last rows,
-         * are done one by one. */
-        const Py_ssize_t j = size_b % XMUL_COLS;
-        for (i = 0; i + XMUL_ROWS <= size_a; i += XMUL_ROWS) {
-            SIGCHECK({
-                    Py_DECREF(z);
-                    return NULL;
-                });
-
-            for (Py_ssize_t k = j; k < size_b; k += XMUL_COLS) {
-                x_mul_block(dz + i + k, da + i, db + k, 0);
-            }
-            if (j) {
-                for (Py_ssize_t k = i; k < i + XMUL_ROWS; k++) {
-                    x_mul_row(dz + k, da[k], db, j, 0);
-                }
-            }
-        }
-        for (; i < size_a; i++) {
-            x_mul_row(dz + i, da[i], db, size_b, 0);
+        if (x_mul_large(z->long_value.ob_digit, a->long_value.ob_digit, size_a,
+                        b->long_value.ob_digit, size_b) < 0) {
+            Py_DECREF(z);
+            return NULL;
         }
     }
     else {      /* a is not the same as b -- gradeschool int mult */
