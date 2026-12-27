@@ -56,6 +56,7 @@ def size_cases(n):
         'x + 1 digit': ('x+y', x, one),
         'x // 1 digit': ('x//y', x, one),
         'x // y': ('x//y', x, y),
+        'x // half size': ('x//y', x, half),
         'x % 1 digit': ('x%y', x, one),
         'x / y': ('x/y', x, y),
         'x << 7': ('x<<y', x, 7),
@@ -76,6 +77,8 @@ def size_cases(n):
         c['x + y, long carry'] = ('x+y', ones, (big >> 30) + 1)
         c['x - y, long borrow'] = ('x-y', big + (big >> 1), (big >> 1) + 1)
         k = 30 * n // 8 + 1
+        if n > 1:
+            c['x // y, y 1 digit less'] = ('x//y', x, number(n - 1, 3))
         c['to_bytes'] = ('x.to_bytes(y)', x, k)
         c['to_bytes signed, x < 0'] = ('x.to_bytes(y, signed=True)', -x, k)
         c['from_bytes'] = ('y.from_bytes(x)', x.to_bytes(k), int)
@@ -86,7 +89,7 @@ def size_cases(n):
     if n in (4, 10, 16, 24, 40, 70, 100, 150):
         c['pow(x, 65537, m)'] = ('pow(x, 65537, y)', y, x)
     if n > 3000:
-        for k in 'x * y', 'x * x', 'x * half size', 'x // y':
+        for k in 'x * y', 'x * x', 'x * half size', 'x // half size':
             del c[k]
     return c
 
@@ -227,6 +230,7 @@ PROGRAMS = {
     'FNV-1a, 64 bits (3-4 digits)': fnv1a64,
     'xorshift, 64 bits (3 digits)': xorshift64,
     'pi, 300 digits (up to 90 digits)': pidigits,
+    'pi, 2000 digits (up to 780 digits)': lambda: pidigits(2000),
     'factorial loop 800! (up to 220 digits)': factorial_loop,
     'fibonacci(2000) loop (up to 46 digits)': lambda: fib_big(2000),
     'fibonacci(30000) loop (up to 700 digits)': lambda: fib_big(30000),
