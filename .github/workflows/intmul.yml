@@ -1,0 +1,95 @@
+name: int multiplication benchmark (temporary)
+on:
+  push:
+    branches: [claude/project-thread-n1fs03]
+    paths: [.github/workflows/intmul.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+        cc: [gcc, clang, msvc]
+        name: [base, mul, vec, vec2, base2]
+        exclude:
+          - {os: ubuntu-24.04, cc: msvc}
+          - {os: ubuntu-24.04-arm, cc: msvc}
+          - {os: ubuntu-24.04-arm, cc: clang}
+          - {os: windows-2025, cc: gcc}
+          - {os: windows-2025, cc: clang}
+        include:
+          - {name: base, ref: 4b15f5439ccc7b28080fd06145813575c38c1205}
+          - {name: base2, ref: 4b15f5439ccc7b28080fd06145813575c38c1205}
+          - {name: mul, ref: int-mul-blocks}
+          - {name: vec, ref: 3aee56fb10312385b2eb68740094545b8bbbef4d}
+          - {name: vec2, ref: claude/project-thread-67bs20}
+    name: ${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, ref: "${{ matrix.ref }}"}
+      - if: runner.os == 'Windows'
+        shell: cmd
+        run: PCbuild\build.bat -e -p x64 --no-tkinter --no-ssl --pgo
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p /tmp/x && cp PCbuild/amd64/*.exe PCbuild/amd64/*.dll PCbuild/amd64/*.pyd PCbuild/amd64/pybuilddir.txt /tmp/x/ || true
+          tar czf py.tgz -C /tmp/x .
+      - if: runner.os != 'Windows'
+        run: |
+          sudo apt-get update -q; sudo apt-get install -qy zlib1g-dev libbz2-dev liblzma-dev libffi-dev libssl-dev libsqlite3-dev uuid-dev libzstd-dev clang-18 lld-18 llvm-18 libclang-rt-18-dev
+          if [ ${{ matrix.cc }} = clang ]; then export PATH=/usr/lib/llvm-18/bin:$PATH CC=clang CXX=clang++ ; else export CC=gcc-13; fi
+          ./configure -q --prefix=/tmp/py/${{ matrix.name }} --enable-optimizations --with-lto --with-ensurepip=no
+          make -s -j4 > make.log 2>&1 || (tail -50 make.log; exit 1)
+          make -s install > inst.log 2>&1
+          tar czf py.tgz --exclude=test -C /tmp/py ${{ matrix.name }}
+      - uses: actions/upload-artifact@v4
+        with: {name: "${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.name }}", path: py.tgz, retention-days: 2}
+      - if: matrix.name == 'mul' && runner.os != 'Windows'
+        run: ./python -m test -j4 --timeout 900
+      - if: matrix.name == 'mul' && runner.os == 'Windows'
+        shell: cmd
+        run: PCbuild\amd64\python.exe -m test -j4 --timeout 900
+  bench:
+    needs: build
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, cc: gcc}
+          - {os: ubuntu-24.04, cc: clang}
+          - {os: ubuntu-24.04-arm, cc: gcc}
+          - {os: windows-2025, cc: msvc}
+    name: bench-${{ matrix.os }}-${{ matrix.cc }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run: {shell: bash}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, path: tools}
+      - if: runner.os == 'Windows'
+        uses: actions/checkout@v4
+        with: {persist-credentials: false, ref: 4b15f5439ccc7b28080fd06145813575c38c1205, path: src}
+      - uses: actions/download-artifact@v4
+        with: {path: art, pattern: "${{ matrix.os }}-${{ matrix.cc }}-*"}
+      - run: |
+          mkdir -p /tmp/py res
+          for v in base mul vec vec2 base2; do
+            t=art/${{ matrix.os }}-${{ matrix.cc }}-$v/py.tgz
+            if [ $RUNNER_OS = Windows ]; then
+              mkdir -p src/PCbuild/$v; tar xzf $t -C src/PCbuild/$v; echo "./src/PCbuild/$v/python.exe" > $v.path
+            else
+              tar xzf $t -C /tmp/py; echo /tmp/py/$v/bin/python3 > $v.path
+            fi
+          done
+          (lscpu || true) | head -20
+          for r in 1 2 3 4 5 6; do for v in base mul vec vec2 base2; do
+            $(cat $v.path) tools/Tools/intbench/bench_int.py 1 5 > res/$v.$r.json || echo "fail $v"
+          done; done
+          for f in res/*.json; do echo "RES $f $(cat $f)"; done
