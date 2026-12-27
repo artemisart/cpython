@@ -1,26 +1,9 @@
-CPython speedups
-================
-
-This is a fork of `python/cpython <https://github.com/python/cpython>`_ for
-making the CPython interpreter and its built-in types faster. The goal is to
-get the useful changes accepted upstream, one small pull request at a time.
-
-It is experimental and is not a Python release. To use Python, get it from
-`python.org <https://www.python.org/>`_ or build
-`upstream CPython <https://github.com/python/cpython>`_.
-
-**Status on 26 December 2026:** nothing has been sent upstream yet. The first
-candidate, NFC normalization of Latin-1 strings, is ready to submit.
-
-The default branch, ``fork-readme``, is upstream ``main`` with only this file
-changed. The speedups are in the branches below.
-
+The goal of this fork is to find stuff we can accelerate and contribute back to cpython.
 
 Measured improvements
 ---------------------
 
-"2x faster" means that an operation takes half the time it takes without the
-change. All builds use profile-guided optimization (PGO).
+All builds use PGO.
 
 NFC normalization of Latin-1 strings
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -28,7 +11,7 @@ NFC normalization of Latin-1 strings
 Branch: `nfc-latin1-fast-path`_
 
 ``unicodedata.normalize("NFC", s)`` now returns early for any Latin-1 string,
-because NFC never changes one. Measured with GCC 13 on x86-64 Linux:
+because NFC never changes one. GCC 13 on x86-64 Linux:
 
 ============  =======  =======  ===========
 Length        Before   After    Speedup
@@ -131,22 +114,6 @@ than achieved improvements.
 See `all branches <https://github.com/artemisart/cpython/branches/all>`_.
 The other ``vec/*`` branches are mostly the separate parts of ``vec/all``, and
 most of the remaining ones are old copies of upstream work.
-
-
-Building a branch
------------------
-
-On Linux and macOS, for example::
-
-    git clone --branch nfc-latin1-fast-path https://github.com/artemisart/cpython
-    cd cpython
-    ./configure --enable-optimizations
-    make
-    make test
-
-For other platforms and options, see the `upstream README
-<https://github.com/python/cpython/blob/main/README.rst>`_ and the
-`Developer's Guide <https://devguide.python.org/>`_.
 
 
 Copyright and license
