@@ -115,20 +115,51 @@ of 30 bits, so 33 digits is about 1,000 bits. All builds use PGO and link-time
 optimization, and speedups are relative to upstream ``main`` (``f9c9b79``) on
 the same machine. Values below 1x are slower.
 
+**Multiplication and squaring**, branch `int-mul-blocks`_. This is the
+multiplication part of the big-int branch below, prepared for upstream on its
+own. It is measured against upstream ``4b15f54``, or the same change on
+``f9c9b79`` for the M4 Pro:
+
+===============  ==================  ========  =========  =========  ==========  ============
+Operation        Machine             8 digits  16 digits  33 digits  100 digits  1,000 digits
+===============  ==================  ========  =========  =========  ==========  ============
+``x * y``        M4 Pro, Clang 21    1.8x      2.8x       2.2x       2.6x        2.5x
+\                x86-64, GCC 13      1.4x      1.7x       1.8x       1.8x        1.7x
+\                x86-64, Clang 18    1.4x      1.4x       1.3x       1.5x        1.5x
+\                x86-64, MSVC        1.2x      1.6x       1.6x       1.8x        1.7x
+\                ARM Linux, GCC 13   1.1x      1.3x       1.3x       1.4x        1.4x
+``x * x``        M4 Pro, Clang 21    1.2x      1.5x       2.2x       2.9x        2.7x
+\                x86-64, GCC 13      1.2x      1.4x       1.4x       1.7x        1.6x
+\                x86-64, Clang 18    1.1x      1.2x       1.1x       1.2x        1.2x
+\                x86-64, MSVC        1.0x      1.1x       1.4x       2.0x        1.9x
+\                ARM Linux, GCC 13   1.1x      1.3x       1.4x       1.6x        1.5x
+===============  ==================  ========  =========  =========  ==========  ============
+
+- ``pow()`` with 1,024 to 4,096-bit numbers is 1.13x to 1.20x faster on the
+  M4, 1.07x to 1.21x with GCC and MSVC on x86-64, 1.04x to 1.08x on ARM Linux
+  and unchanged with Clang on x86-64.
+- Slower: with GCC, products where the smaller number has fewer than 8 digits
+  run at 0.86x to 1.0x on ARM Linux and 0.92x to 1.0x on x86-64. With MSVC,
+  ``to_bytes()`` runs at about 0.9x up to 12 digits, although its code did not
+  change.
+- The x86-64 results with Clang depend on the processor. An earlier version of
+  the change squared 33 digits 1.5x faster on an AMD EPYC 9V45, against 1.1x
+  here on an Intel Xeon 8370C.
+
 **Big ints**, branch `claude/project-thread-67bs20`_. The new addition and
-subtraction loops start above 32 digits, and the new multiplication at 10.
+subtraction loops start above 32 digits, and the new multiplication at 8.
 Apple M4 Pro, Clang 21:
 
 ======================  =======  =========  =========  ==========  ============
 Operation               1 digit  10 digits  33 digits  100 digits  1,000 digits
 ======================  =======  =========  =========  ==========  ============
-``x + y``               0.97x    0.94x      1.6x       3.3x        6.4x
-``x - y``               1.0x     1.0x       1.6x       3.1x        5.7x
-``x * y``               0.95x    1.3x       1.6x       2.0x        2.2x
-``x * x``               0.99x    1.4x       1.3x       1.6x        1.6x
-``x & y``               0.98x    1.2x       1.5x       2.2x        3.1x
-``x.to_bytes()``        0.96x    1.5x       3.5x       5.9x        11x
-``int.from_bytes(x)``   1.0x     1.2x       1.8x       3.8x        7.8x
+``x + y``               1.0x     0.98x      1.6x       3.2x        6.4x
+``x - y``               0.95x    0.99x      1.6x       3.1x        6.0x
+``x * y``               1.0x     1.5x       2.1x       2.8x        2.5x
+``x * x``               1.0x     1.2x       2.1x       3.2x        2.9x
+``x & y``               0.99x    1.1x       1.4x       2.2x        3.1x
+``x.to_bytes()``        0.98x    1.5x       3.6x       6.1x        11x
+``int.from_bytes(x)``   1.0x     1.2x       1.9x       3.5x        7.1x
 ======================  =======  =========  =========  ==========  ============
 
 The gains are smaller on x86-64 Linux with GCC 13 (AMD EPYC), and some
@@ -137,22 +168,23 @@ operations get slower:
 ======================  =======  =========  =========  ==========  ============
 Operation               1 digit  10 digits  33 digits  100 digits  1,000 digits
 ======================  =======  =========  =========  ==========  ============
-``x + y``               0.94x    0.96x      1.3x       1.7x        2.4x
-``x - y``               1.0x     0.96x      1.6x       2.4x        3.4x
-``x * y``               0.98x    0.92x      1.0x       1.2x        1.4x
-``x * x``               0.98x    0.80x      0.59x      0.72x       0.80x
-``x & y``               1.3x     1.0x       0.93x      0.83x       0.74x
-``x.to_bytes()``        1.0x     1.2x       1.7x       2.0x        2.4x
-``int.from_bytes(x)``   1.0x     1.2x       1.8x       3.1x        4.8x
+``x + y``               0.97x    0.96x      1.3x       1.8x        2.5x
+``x - y``               0.84x    0.97x      1.6x       2.4x        3.6x
+``x * y``               1.0x     1.3x       1.8x       1.8x        1.7x
+``x * x``               1.0x     1.2x       1.4x       1.6x        1.6x
+``x & y``               1.3x     0.99x      0.93x      0.83x       0.74x
+``x.to_bytes()``        1.0x     1.2x       1.6x       2.0x        2.4x
+``int.from_bytes(x)``   1.0x     1.2x       1.8x       2.9x        4.6x
 ======================  =======  =========  =========  ==========  ============
+
+Squaring was slower than upstream on Linux (0.57x to 0.94x from 10 digits).
+This is fixed, and ``pow()`` with large numbers is now 1.0x to 1.2x as fast as
+upstream on every machine.
 
 Known slowdowns:
 
-- Squaring runs at 0.57x to 0.94x from 10 digits on x86-64 Linux with GCC and
-  Clang, and at 0.67x to 1.0x on ARM Linux. The new code replaces a shortcut
-  that upstream has for ``x * x``. This makes ``pow()`` with 1,024 to 4,096-bit
-  numbers 5% to 12% slower there. On the M4 and with MSVC it is 5% to 17%
-  faster.
+- ``x + y`` on small cached ints (below 1,025) runs at 0.66x on the M4, which
+  is about 1 ns.
 - Additions and subtractions where one carry runs through the whole number run
   at 0.72x to 0.92x at 33 digits on every machine.
 - ``to_bytes(signed=True)`` of negative numbers runs at 0.67x to 0.86x on the
@@ -179,7 +211,7 @@ operators gain about as much as elsewhere.
 
 **Compared with upstream issue** `157742`_. Its three open pull requests
 (`157744`_, `157751`_ and `164656`_) mainly speed up other operations. Speedups
-at 1,000 digits, unless noted:
+at 1,000 digits, unless noted, measured before the squaring fix:
 
 =================================  ===========  =============  ================
 Operation                          Issue        Big-int        Both combined
@@ -243,6 +275,7 @@ text, the other copyright holders and the history of the software.
 
 
 .. _nfc-latin1-fast-path: https://github.com/artemisart/cpython/tree/nfc-latin1-fast-path
+.. _int-mul-blocks: https://github.com/artemisart/cpython/tree/int-mul-blocks
 .. _claude/project-thread-67bs20: https://github.com/artemisart/cpython/tree/claude/project-thread-67bs20
 .. _vec/all: https://github.com/artemisart/cpython/tree/vec/all
 .. _inline-long-from-long-for-iter-range: https://github.com/artemisart/cpython/tree/inline-long-from-long-for-iter-range
