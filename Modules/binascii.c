@@ -2391,9 +2391,8 @@ binascii_a2b_hex_impl(PyObject *module, Py_buffer *hexstr,
     }
     unsigned char *bin_data = PyBytesWriter_GetData(writer);
 
-    /* Fast path: decode whole pairs.  The last loop finishes the rest, which
-     * is empty unless there are invalid or ignored characters or an odd
-     * number of digits. */
+    /* Decode the start of the input in blocks, up to the first invalid or
+     * ignored character. */
 #ifdef BINASCII_HAVE_VECTOR
     Py_ssize_t fast_chars = hex_decode_vector(ascii_data,
                                               (Py_ssize_t)ascii_len, bin_data);
@@ -2401,21 +2400,30 @@ binascii_a2b_hex_impl(PyObject *module, Py_buffer *hexstr,
     ascii_len -= fast_chars;
     bin_data += fast_chars / 2;
 #endif
-    while (ascii_len >= 2) {
-        unsigned char high = _PyLong_DigitValue[ascii_data[0]];
-        unsigned char low = _PyLong_DigitValue[ascii_data[1]];
-        if ((high | low) >= 16) {
-            break;
-        }
-        *bin_data++ = (high << 4) | low;
-        ascii_data += 2;
-        ascii_len -= 2;
-    }
-
     int pair_pos = 0;
     unsigned char leftchar = 0;
-    for (; ascii_len; ascii_data++, ascii_len--) {
-        unsigned char this_ch = *ascii_data;
+    while (ascii_len) {
+        if (!pair_pos) {
+            /* Fast path: decode pairs until an invalid or ignored
+             * character. */
+            while (ascii_len >= 2) {
+                unsigned char high = _PyLong_DigitValue[ascii_data[0]];
+                unsigned char low = _PyLong_DigitValue[ascii_data[1]];
+                if ((high | low) >= 16) {
+                    break;
+                }
+                *bin_data++ = (high << 4) | low;
+                ascii_data += 2;
+                ascii_len -= 2;
+            }
+            if (!ascii_len) {
+                break;
+            }
+        }
+
+        /* One character that is not part of a whole pair. */
+        unsigned char this_ch = *ascii_data++;
+        ascii_len--;
 
         unsigned char this_digit = _PyLong_DigitValue[this_ch];
         if (this_digit >= 16) {
