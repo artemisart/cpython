@@ -345,7 +345,10 @@ Collatz sequence            1.07x      1.01x       1.07x      1.05x
 - Also slower, but maybe only noise between PGO builds: ``from_bytes()`` from
   100 digits at 0.75x and ``x < y`` and ``x ^ y`` on 1-digit ints at about
   0.92x with GCC, and ``x == y`` from 100 digits at 0.62x to 0.70x with MSVC.
-- Not measured on the M4 yet.
+- On the M4 Pro (Clang 21), an empty ``range()`` loop is 1.12x to 1.16x faster
+  and a loop that sums ints 1.07x. ``+``, ``-`` and ``*`` barely change, except
+  that ``x * y`` on cached ints runs at 0.95x. Two identical builds differ by up
+  to 7%.
 
 **Compared with upstream issue** `157742`_. Its three open pull requests
 (`157744`_, `157751`_ and `164656`_) mainly speed up other operations. Speedups
