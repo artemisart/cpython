@@ -16,51 +16,55 @@ because NFC never changes one. Three other options were compared with it:
 - **Skip lookups:** a suggestion from the review, `eendebakpt's branch`_. The
   loop skips the database lookup for characters that cannot matter, such as
   those below U+0300 for NFC.
-- **Both:** the early return and the skipped lookups.
-- **Both, split:** the same, with a separate loop for each string width (1, 2
-  or 4 bytes per character). Branch: `claude/project-thread-v78lgg`_.
+- **Early, split:** the early return, with a separate loop for each string
+  width (1, 2 or 4 bytes per character). Branch:
+  `claude/project-thread-v78lgg`_.
+- **Both, split:** the early return, the skipped lookups and separate loops.
 
 Speedups relative to upstream ``main`` (``9c9af0b``) for 1,000 characters,
 unless noted. Values below 1x are slower. Apple M4 Pro with Clang 21:
 
-==============================  ============  ============  =====
-Text                            Early return  Skip lookups  Both
-==============================  ============  ============  =====
-NFC, Latin-1, 5 characters      1.3x          1.1x          1.3x
-NFC, Latin-1, 40 characters     3.2x          1.2x          3.2x
-NFC, Latin-1                    54x           1.3x          55x
-NFC, Polish                     0.97x         1.4x          1.4x
-NFC, English with curly quotes  0.96x         1.2x          1.2x
-NFC, Cyrillic                   0.95x         0.66x         0.68x
-NFC, Chinese                    0.95x         0.73x         0.74x
-NFKC, Latin-1                   0.64x         0.61x         0.62x
-NFKC, Cyrillic                  0.58x         0.39x         0.39x
-==============================  ============  ============  =====
+==============================  ============  ============  ============  ===========
+Text                            Early return  Skip lookups  Early, split  Both, split
+==============================  ============  ============  ============  ===========
+NFC, Latin-1, 5 characters      1.3x          1.1x          1.3x          1.3x
+NFC, Latin-1, 40 characters     3.1x          1.2x          3.1x          3.1x
+NFC, Latin-1                    53x           1.4x          53x           53x
+NFC, Polish                     1.0x          1.4x          1.7x          3.8x
+NFC, English with curly quotes  1.0x          1.2x          1.7x          2.8x
+NFC, Cyrillic                   1.0x          0.69x         1.7x          1.2x
+NFC, Chinese                    1.0x          0.74x         1.9x          1.3x
+NFKC, Latin-1                   0.65x         0.64x         1.0x          1.4x
+NFKC, Cyrillic                  0.60x         0.41x         1.0x          0.72x
+==============================  ============  ============  ============  ===========
 
 x86-64 Linux (Xeon), GCC 13 / Clang 18:
 
 ==============================  =============  =============  =============  =============
-Text                            Early return   Skip lookups   Both           Both, split
+Text                            Early return   Skip lookups   Early, split   Both, split
 ==============================  =============  =============  =============  =============
-NFC, Latin-1, 5 characters      1.2x / 1.2x    1.0x / 1.1x    1.2x / 1.2x    1.2x / 1.2x
-NFC, Latin-1, 40 characters     3.1x / 2.6x    1.2x / 1.3x    3.1x / 2.6x    3.1x / 2.6x
-NFC, Latin-1                    39x / 31x      1.8x / 1.9x    40x / 31x      40x / 31x
-NFC, Polish                     1.0x / 0.99x   1.9x / 1.4x    1.9x / 1.4x    2.8x / 2.5x
-NFC, English with curly quotes  1.0x / 0.99x   0.87x / 1.2x   0.93x / 1.2x   2.4x / 1.3x
-NFC, Cyrillic                   1.0x / 1.0x    0.88x / 0.51x  0.88x / 0.55x  1.3x / 1.0x
-NFC, Chinese                    1.0x / 1.0x    0.89x / 0.64x  0.89x / 0.64x  1.3x / 0.89x
-NFKC, Latin-1                   1.0x / 1.0x    0.80x / 0.86x  0.81x / 0.80x  1.9x / 1.7x
-NFKC, Cyrillic                  1.0x / 1.0x    1.1x / 0.51x   1.1x / 0.55x   1.3x / 1.0x
+NFC, Latin-1, 5 characters      1.2x / 1.2x    0.99x / 1.1x   1.3x / 1.2x    1.2x / 1.2x
+NFC, Latin-1, 40 characters     2.9x / 2.6x    1.2x / 1.3x    3.0x / 2.6x    3.0x / 2.6x
+NFC, Latin-1                    39x / 31x      1.8x / 1.9x    39x / 31x      39x / 31x
+NFC, Polish                     0.98x / 0.99x  1.9x / 1.4x    1.1x / 1.0x    2.3x / 2.5x
+NFC, English with curly quotes  0.99x / 0.99x  0.86x / 1.2x   1.1x / 1.0x    0.94x / 1.3x
+NFC, Cyrillic                   1.0x / 1.0x    0.88x / 0.51x  1.1x / 1.0x    1.1x / 1.0x
+NFC, Chinese                    1.0x / 1.0x    0.88x / 0.64x  1.1x / 1.0x    1.1x / 0.89x
+NFKC, Latin-1                   1.0x / 1.0x    0.80x / 0.86x  1.1x / 1.0x    1.4x / 1.7x
+NFKC, Cyrillic                  0.99x / 1.0x   1.1x / 0.51x   1.1x / 1.0x    1.3x / 1.0x
 ==============================  =============  =============  =============  =============
 
-On the M4, all three options make NFKC slower. In ``main``, Clang gives NFKC a
-separate loop for each string width, and it stops doing so with any of these
-changes. Splitting the loop in the source should avoid this, but that option is
-not measured on the M4 yet.
+On the M4, the early return alone makes NFKC slower. In ``main``, Clang gives
+NFKC a separate loop for each string width, and it stops doing so after any
+change to the function. Splitting the loop in the source fixes this. "Early,
+split" has no slowdown above the noise in these tables. "Both, split" also
+makes ``is_normalized()`` slower on Cyrillic: 0.68x on the M4 and 0.76x with
+GCC.
 
-The M4 ran on battery with other programs open, so differences below 8% are
-noise there. The Clang builds on x86-64 cover only the ``unicodedata`` module,
-without PGO, which has no training data for this module anyway.
+Noise: two runs of the same build differ by up to 4% on the M4 in nearly all
+cases. On x86-64, differences below about 10% are noise. NFD of decomposed
+French, not shown, varies by up to 1.8x between two GCC builds of ``main``. The
+Clang builds on x86-64 cover only the ``unicodedata`` module, without PGO.
 
 Hex decoding
 ^^^^^^^^^^^^
