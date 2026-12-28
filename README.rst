@@ -204,10 +204,30 @@ Operation       1 digit         2 digits        4 digits        100 digits
 ==============  ==============  ==============  ==============  ==============
 
 On the M4 this makes CRC-32 written in Python 1.31x faster, n queens 1.22x and
-the Collatz sequence 1.17x. This branch does not compile with MSVC, because of
-``void *`` arithmetic in ``Modules/_json.c``. With that line fixed, ``&``,
-``|`` and ``^`` on 1-digit ints run at about 0.65x with MSVC, while the other
-operators gain about as much as elsewhere.
+the Collatz sequence 1.17x.
+
+With MSVC on Windows, relative to the commit the branch starts from:
+
+==============  ==============  ==============  ==============  ==============
+Operation       1 digit         2 digits        4 digits        100 digits
+==============  ==============  ==============  ==============  ==============
+``x + y``       1.5x            0.94x           1.1x            1.0x
+``x - y``       1.3x            1.2x            1.0x            1.0x
+``x * y``       1.5x            1.1x            1.0x            1.0x
+``x >> 7``      1.4x            1.5x            0.97x           1.0x
+``x & y``       1.0x            1.0x            1.0x            1.0x
+==============  ==============  ==============  ==============  ==============
+
+- CRC-32 written in Python is 1.21x faster, recursive Fibonacci 1.13x and the
+  Collatz sequence 1.11x.
+- Slower: ``x | y`` at 0.70x to 0.84x from 2 to 40 digits, ``x * x`` at 0.84x
+  to 0.88x from 50 digits, ``sum()`` of small ints and ``to_bytes()`` of
+  negative numbers at about 0.88x, and ``pow()`` with 1,024 to 4,096-bit
+  numbers at about 0.95x. The branch does not change this code, so the cause
+  may be the different PGO profile, but this is not confirmed.
+- The branch first failed to compile with MSVC, and ``&``, ``|`` and ``^`` on
+  1-digit ints ran at about 0.65x. Its last two commits fix both: with MSVC
+  these operators skip the inline code, so they gain nothing there.
 
 **Compared with upstream issue** `157742`_. Its three open pull requests
 (`157744`_, `157751`_ and `164656`_) mainly speed up other operations. Speedups
