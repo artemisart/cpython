@@ -128,7 +128,7 @@ write_ascii_literal(PyUnicodeWriter *writer, const char *str, Py_ssize_t len)
 {
     _PyUnicodeWriter *w = (_PyUnicodeWriter *)writer;
     if (w->kind == PyUnicode_1BYTE_KIND && len <= w->size - w->pos) {
-        memcpy(w->data + w->pos, str, len);
+        memcpy((char *)w->data + w->pos, str, len);
         w->pos += len;
         return 0;
     }
