@@ -2264,6 +2264,39 @@ bytearray_expandtabs(PyObject *self, PyObject *const *args, Py_ssize_t nargs, Py
     return ret;
 }
 
+/* Convert a list or tuple of ints to a new bytearray.
+   Set *result to NULL, without an exception, if an item is not an exact int
+   in range(0, 256): the caller then falls back to the iterator protocol. */
+static int
+bytearray_from_sequence_lock_held(PyObject *seq, PyObject **result)
+{
+    *result = NULL;
+    Py_ssize_t size = PySequence_Fast_GET_SIZE(seq);
+    PyObject *bytes = PyByteArray_FromStringAndSize(NULL, size);
+    if (bytes == NULL) {
+        return -1;
+    }
+    char *buf = PyByteArray_AS_STRING(bytes);
+    PyObject **items = PySequence_Fast_ITEMS(seq);
+    for (Py_ssize_t i = 0; i < size; i++) {
+        PyObject *item = items[i];
+        if (!PyLong_CheckExact(item)
+            || !_PyLong_IsNonNegativeCompact((PyLongObject *)item))
+        {
+            Py_DECREF(bytes);
+            return 0;
+        }
+        Py_ssize_t value = _PyLong_CompactValue((PyLongObject *)item);
+        if (value >= 256) {
+            Py_DECREF(bytes);
+            return 0;
+        }
+        buf[i] = (char)value;
+    }
+    *result = bytes;
+    return 0;
+}
+
 /*[clinic input]
 @permit_long_summary
 @critical_section
@@ -2291,6 +2324,28 @@ bytearray_extend_impl(PyByteArrayObject *self, PyObject *iterable_of_ints)
             return NULL;
 
         Py_RETURN_NONE;
+    }
+
+    if (PyList_CheckExact(iterable_of_ints)
+        || PyTuple_CheckExact(iterable_of_ints))
+    {
+        int rc;
+        Py_BEGIN_CRITICAL_SECTION_SEQUENCE_FAST(iterable_of_ints);
+        rc = bytearray_from_sequence_lock_held(iterable_of_ints,
+                                               &bytearray_obj);
+        Py_END_CRITICAL_SECTION_SEQUENCE_FAST();
+        if (rc < 0) {
+            return NULL;
+        }
+        if (bytearray_obj != NULL) {
+            rc = bytearray_setslice(self, Py_SIZE(self), Py_SIZE(self),
+                                    bytearray_obj);
+            Py_DECREF(bytearray_obj);
+            if (rc < 0) {
+                return NULL;
+            }
+            Py_RETURN_NONE;
+        }
     }
 
     it = PyObject_GetIter(iterable_of_ints);

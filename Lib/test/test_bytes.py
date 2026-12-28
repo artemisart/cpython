@@ -2164,13 +2164,25 @@ class ByteArrayTest(BaseBytesTest, unittest.TestCase):
         a.extend(list(map(int, orig * 50)))
         self.assertEqual(a, orig * 50)
         self.assertEqual(a[-5:], orig)
-        a = bytearray(b'')
-        self.assertRaises(ValueError, a.extend, [0, 1, 2, 256])
-        self.assertRaises(ValueError, a.extend, [0, 1, 2, -1])
-        self.assertEqual(len(a), 0)
-        a = bytearray(b'')
-        a.extend([Indexable(ord('a'))])
-        self.assertEqual(a, b'a')
+        for seq_type in list, tuple:
+            with self.subTest(seq_type=seq_type):
+                a = bytearray(b'>')
+                a.extend(seq_type())
+                self.assertEqual(a, b'>')
+                a.extend(seq_type(range(256)))
+                self.assertEqual(a, b'>' + bytes(range(256)))
+                a = bytearray(b'>')
+                for bad in 256, -1, 2**100, -2**100:
+                    with self.assertRaisesRegex(ValueError, "byte must be in"):
+                        a.extend(seq_type([0, 1, 2, bad]))
+                self.assertRaises(TypeError, a.extend, seq_type([0, 'a']))
+                self.assertEqual(a, b'>')
+                a.extend(seq_type([98, Indexable(ord('a')), True]))
+                self.assertEqual(a, b'>ba\x01')
+        a = bytearray(b'abc')
+        with memoryview(a):
+            self.assertRaises(BufferError, a.extend, [1, 2])
+        self.assertEqual(a, b'abc')
         a = bytearray(b'abc')
         self.assertRaisesRegex(TypeError,  # Override for string.
                                "expected iterable of integers; got: 'str'",
