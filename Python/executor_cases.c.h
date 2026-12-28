@@ -6788,11 +6788,11 @@
             assert(INLINE_CACHE_ENTRIES_BINARY_OP == 5);
             assert(d != NULL);
             int match;
-            if (d->inline_kind == _PyBinOpInlineCompactLongBitwise) {
+            if (_PyBinOp_INLINE_KIND(d) == _PyBinOpInlineCompactLongBitwise) {
                 match = _PyLong_CheckExactAndCompact(left_o) &&
                 _PyLong_CheckExactAndCompact(right_o);
             }
-            else if (d->inline_kind == _PyBinOpInlineFloatCompactLong) {
+            else if (_PyBinOp_INLINE_KIND(d) == _PyBinOpInlineFloatCompactLong) {
                 match = (PyFloat_CheckExact(left_o) &&
                          !Py_IS_NAN(PyFloat_AS_DOUBLE(left_o)) &&
                          _PyLong_CheckExactAndCompact(right_o));
@@ -6801,7 +6801,7 @@
                     match = !_PyLong_IsZero((PyLongObject *)right_o);
                 }
             }
-            else if (d->inline_kind == _PyBinOpInlineCompactLongFloat) {
+            else if (_PyBinOp_INLINE_KIND(d) == _PyBinOpInlineCompactLongFloat) {
                 match = (_PyLong_CheckExactAndCompact(left_o) &&
                          PyFloat_CheckExact(right_o) &&
                          !Py_IS_NAN(PyFloat_AS_DOUBLE(right_o)));
@@ -6854,7 +6854,7 @@
             assert(INLINE_CACHE_ENTRIES_BINARY_OP == 5);
             _PyBinaryOpSpecializationDescr *d = (_PyBinaryOpSpecializationDescr*)descr;
             STAT_INC(BINARY_OP, hit);
-            if (d->inline_kind == _PyBinOpInlineCompactLongBitwise) {
+            if (_PyBinOp_INLINE_KIND(d) == _PyBinOpInlineCompactLongBitwise) {
                 Py_ssize_t lv = _PyLong_CompactValue((PyLongObject *)left_o);
                 Py_ssize_t rv = _PyLong_CompactValue((PyLongObject *)right_o);
                 int op = d->nb_oparg;
@@ -6882,9 +6882,9 @@
                 PyStackRef_CLOSE_SPECIALIZED(right, _PyLong_ExactDealloc);
                 res = res_ref;
             }
-            else if (d->inline_kind == _PyBinOpInlineFloatCompactLong ||
-                     d->inline_kind == _PyBinOpInlineCompactLongFloat) {
-                bool float_lhs = (d->inline_kind == _PyBinOpInlineFloatCompactLong);
+            else if (_PyBinOp_INLINE_KIND(d) == _PyBinOpInlineFloatCompactLong ||
+                     _PyBinOp_INLINE_KIND(d) == _PyBinOpInlineCompactLongFloat) {
+                bool float_lhs = (_PyBinOp_INLINE_KIND(d) == _PyBinOpInlineFloatCompactLong);
                 double float_val = float_lhs
                 ? PyFloat_AS_DOUBLE(left_o)
             : PyFloat_AS_DOUBLE(right_o);

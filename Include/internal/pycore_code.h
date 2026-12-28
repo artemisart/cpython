@@ -506,6 +506,14 @@ enum {
     _PyBinOpInlineCompactLongFloat,
 };
 
+/* MSVC does not optimize the inline fast paths well: they are slower than
+   calling the guard and the action. */
+#ifdef _MSC_VER
+#  define _PyBinOp_INLINE_KIND(DESCR) _PyBinOpInlineNone
+#else
+#  define _PyBinOp_INLINE_KIND(DESCR) ((DESCR)->inline_kind)
+#endif
+
 typedef struct {
     int nb_oparg;
     binaryopguardfunc guard;

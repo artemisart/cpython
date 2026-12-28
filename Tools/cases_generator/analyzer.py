@@ -674,6 +674,7 @@ NON_ESCAPING_FUNCTIONS = (
     "_PyLong_AddFast",
     "_PyLong_SubtractFast",
     "_PyLong_TryFromSTwoDigits",
+    "_PyBinOp_INLINE_KIND",
     "_PyExecutor_FromExit",
     "_PyJit_TryInitializeTracing",
     "_Py_unset_eval_breaker_bit",
