@@ -2,6 +2,7 @@ import collections
 import copy
 import pickle
 import dis
+import operator
 import sys
 import threading
 import types
@@ -1665,6 +1666,54 @@ class TestSpecializer(TestBase):
         binary_op_bitwise_extend()
         self.assert_specialized(binary_op_bitwise_extend, "BINARY_OP_EXTEND")
         self.assert_no_opcode(binary_op_bitwise_extend, "BINARY_OP")
+
+    @cpython_only
+    @requires_specialization
+    def test_binary_op_int_result_size(self):
+        # The result can be a cached small int, a compact int, or too large
+        # for the specialized instructions.
+        def add(a, b):
+            return a + b
+
+        def subtract(a, b):
+            return a - b
+
+        def multiply(a, b):
+            return a * b
+
+        compact_max = (1 << sys.int_info.bits_per_digit) - 1
+        values = [0, 1, 2, 5, 6, 1023, 1024, 1025, compact_max - 1, compact_max]
+        values += [-value for value in values]
+        for func, generic, opcode in (
+            (add, operator.add, "BINARY_OP_ADD_INT"),
+            (subtract, operator.sub, "BINARY_OP_SUBTRACT_INT"),
+            (multiply, operator.mul, "BINARY_OP_MULTIPLY_INT"),
+        ):
+            for a in values:
+                for b in values:
+                    with self.subTest(opcode=opcode, a=a, b=b):
+                        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+                            func(3, 4)
+                        self.assert_specialized(func, opcode)
+                        self.assertEqual(func(a, b), generic(a, b))
+
+    @cpython_only
+    @requires_specialization
+    def test_for_iter_range_value_size(self):
+        def for_iter_range(r):
+            result = []
+            for i in r:
+                result.append(i)
+            return result
+
+        for_iter_range(range(_testinternalcapi.SPECIALIZATION_THRESHOLD))
+        self.assert_specialized(for_iter_range, "FOR_ITER_RANGE")
+        compact_limit = 1 << sys.int_info.bits_per_digit
+        for middle in 0, -5, 1025, compact_limit, -compact_limit, 2**31 - 5:
+            with self.subTest(middle=middle):
+                r = range(middle - 3, middle + 4)
+                self.assertEqual(for_iter_range(r), [middle + i for i in range(-3, 4)])
+                self.assertEqual(for_iter_range(r[::-1]), [middle + i for i in range(3, -4, -1)])
 
     @cpython_only
     @requires_specialization

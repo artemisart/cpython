@@ -669,7 +669,7 @@ dummy_func(
             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
 
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Multiply((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyCompactLong_Multiply(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
             EXIT_IF(PyStackRef_IsNull(res));
             l = left;
             r = right;
@@ -684,7 +684,7 @@ dummy_func(
             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
 
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Add((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyCompactLong_Add(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
             EXIT_IF(PyStackRef_IsNull(res));
             l = left;
             r = right;
@@ -699,7 +699,7 @@ dummy_func(
             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
 
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Subtract((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyCompactLong_Subtract(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
             EXIT_IF(PyStackRef_IsNull(res));
             l = left;
             r = right;
@@ -4079,9 +4079,12 @@ dummy_func(
             long value = r->start;
             r->start = value + r->step;
             r->len--;
-            PyObject *res = PyLong_FromLong(value);
-            ERROR_IF(res == NULL);
-            next = PyStackRef_FromPyObjectSteal(res);
+            next = _PyCompactLong_FromSTwoDigits(tstate, value);
+            if (PyStackRef_IsNull(next)) {
+                PyObject *res = PyLong_FromLong(value);
+                ERROR_IF(res == NULL);
+                next = PyStackRef_FromPyObjectSteal(res);
+            }
         }
 
         macro(FOR_ITER_RANGE) =

@@ -14,6 +14,18 @@ extern "C" {
 #include "pycore_pystate.h"             // _PyThreadState_GET
 #include "pycore_stats.h"               // OBJECT_STAT_INC
 
+// Same as _Py_freelists_GET(), but avoids looking up the thread state.
+static inline struct _Py_freelists *
+_PyThreadState_GetFreelists(PyThreadState *tstate)
+{
+    assert(tstate == _PyThreadState_GET());
+#ifdef Py_GIL_DISABLED
+    return &((_PyThreadStateImpl *)tstate)->freelists;
+#else
+    return &tstate->interp->object_state.freelists;
+#endif
+}
+
 static inline struct _Py_freelists *
 _Py_freelists_GET(void)
 {
