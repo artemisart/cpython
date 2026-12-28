@@ -127,7 +127,8 @@ class MiscTest(unittest.TestCase):
                 with self.assertRaises(TypeError):
                     a.fromlist(lst)
 
-    @subTests("typecode", ["i", "l", "q", "e", "f", "d", "Zf", "Zd"])
+    @subTests("typecode", ["b", "B", "h", "H", "i", "l", "q",
+                           "e", "f", "d", "Zf", "Zd"])
     def test_setitem_conversion_error(self, typecode):
         class BadNumber:
             def __float__(self):
@@ -135,10 +136,24 @@ class MiscTest(unittest.TestCase):
 
             __complex__ = __index__ = __float__
 
-        a = array.array(typecode, [-1, 42])
+        a = array.array(typecode, [1, 42])
         with self.assertRaisesRegex(ValueError, "conversion failed"):
             a[1] = BadNumber()
-        self.assertEqual(a.tolist(), [-1, 42])
+        self.assertEqual(a.tolist(), [1, 42])
+
+    @subTests("typecode,name", [("b", "signed char"),
+                                ("B", "unsigned byte integer"),
+                                ("h", "signed short integer"),
+                                ("H", "unsigned short")])
+    def test_setitem_overflow_message(self, typecode, name):
+        a = array.array(typecode, [1])
+        with self.assertRaisesRegex(OverflowError,
+                                    f"^{name} is less than minimum$"):
+            a[0] = -2**15 - 1
+        with self.assertRaisesRegex(OverflowError,
+                                    f"^{name} is greater than maximum$"):
+            a[0] = 2**16
+        self.assertEqual(a.tolist(), [1])
 
     def test_typecodes(self):
         self.assertIsInstance(array.typecodes, tuple)

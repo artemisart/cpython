@@ -241,6 +241,27 @@ in bounds; that's the responsibility of the caller.
         }                                                       \
     } while (0)
 
+/* Convert an item to a C long and check that it is between min and max.
+   Return 0 on success, -1 with an exception set on error. */
+static inline int
+item_as_long(PyObject *v, long min, long max, const char *type, long *result)
+{
+    long x = PyLong_AsLong(v);
+    if (x == -1 && PyErr_Occurred()) {
+        return -1;
+    }
+    if (x < min) {
+        PyErr_Format(PyExc_OverflowError, "%s is less than minimum", type);
+        return -1;
+    }
+    if (x > max) {
+        PyErr_Format(PyExc_OverflowError, "%s is greater than maximum", type);
+        return -1;
+    }
+    *result = x;
+    return 0;
+}
+
 static PyObject *
 b_getitem(arrayobject *ap, Py_ssize_t i)
 {
@@ -251,25 +272,13 @@ b_getitem(arrayobject *ap, Py_ssize_t i)
 static int
 b_setitem(arrayobject *ap, Py_ssize_t i, PyObject *v)
 {
-    short x;
-    /* PyArg_Parse's 'b' formatter is for an unsigned char, therefore
-       must use the next size up that is signed ('h') and manually do
-       the overflow checking */
-    if (!PyArg_Parse(v, "h;array item must be integer", &x))
+    long x;
+    if (item_as_long(v, SCHAR_MIN, SCHAR_MAX, "signed char", &x) < 0) {
         return -1;
+    }
 
     CHECK_ARRAY_BOUNDS(ap, i);
 
-    if (x < -128) {
-        PyErr_SetString(PyExc_OverflowError,
-            "signed char is less than minimum");
-        return -1;
-    }
-    else if (x > 127) {
-        PyErr_SetString(PyExc_OverflowError,
-            "signed char is greater than maximum");
-        return -1;
-    }
     if (i >= 0)
         ((char *)ap->ob_item)[i] = (char)x;
     return 0;
@@ -285,15 +294,15 @@ BB_getitem(arrayobject *ap, Py_ssize_t i)
 static int
 BB_setitem(arrayobject *ap, Py_ssize_t i, PyObject *v)
 {
-    unsigned char x;
-    /* 'B' == unsigned char, maps to PyArg_Parse's 'b' formatter */
-    if (!PyArg_Parse(v, "b;array item must be integer", &x))
+    long x;
+    if (item_as_long(v, 0, UCHAR_MAX, "unsigned byte integer", &x) < 0) {
         return -1;
+    }
 
     CHECK_ARRAY_BOUNDS(ap, i);
 
     if (i >= 0)
-        ((unsigned char *)ap->ob_item)[i] = x;
+        ((unsigned char *)ap->ob_item)[i] = (unsigned char)x;
     return 0;
 }
 
@@ -337,15 +346,15 @@ h_getitem(arrayobject *ap, Py_ssize_t i)
 static int
 h_setitem(arrayobject *ap, Py_ssize_t i, PyObject *v)
 {
-    short x;
-    /* 'h' == signed short, maps to PyArg_Parse's 'h' formatter */
-    if (!PyArg_Parse(v, "h;array item must be integer", &x))
+    long x;
+    if (item_as_long(v, SHRT_MIN, SHRT_MAX, "signed short integer", &x) < 0) {
         return -1;
+    }
 
     CHECK_ARRAY_BOUNDS(ap, i);
 
     if (i >= 0)
-                 ((short *)ap->ob_item)[i] = x;
+        ((short *)ap->ob_item)[i] = (short)x;
     return 0;
 }
 
@@ -358,19 +367,8 @@ HH_getitem(arrayobject *ap, Py_ssize_t i)
 static int
 HH_setitem(arrayobject *ap, Py_ssize_t i, PyObject *v)
 {
-    int x;
-    /* PyArg_Parse's 'h' formatter is for a signed short, therefore
-       must use the next size up and manually do the overflow checking */
-    if (!PyArg_Parse(v, "i;array item must be integer", &x))
-        return -1;
-    else if (x < 0) {
-        PyErr_SetString(PyExc_OverflowError,
-            "unsigned short is less than minimum");
-        return -1;
-    }
-    else if (x > USHRT_MAX) {
-        PyErr_SetString(PyExc_OverflowError,
-            "unsigned short is greater than maximum");
+    long x;
+    if (item_as_long(v, 0, USHRT_MAX, "unsigned short", &x) < 0) {
         return -1;
     }
 
