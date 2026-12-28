@@ -38,33 +38,42 @@ NFKC, Latin-1                   0.65x         0.64x         1.0x          1.4x
 NFKC, Cyrillic                  0.60x         0.41x         1.0x          0.72x
 ==============================  ============  ============  ============  ===========
 
-x86-64 Linux (Xeon), GCC 13 / Clang 18:
+x86-64 Linux (Xeon), GCC 13 / Clang 23:
 
 ==============================  =============  =============  =============  =============
 Text                            Early return   Skip lookups   Early, split   Both, split
 ==============================  =============  =============  =============  =============
-NFC, Latin-1, 5 characters      1.2x / 1.2x    0.99x / 1.1x   1.3x / 1.2x    1.2x / 1.2x
-NFC, Latin-1, 40 characters     2.9x / 2.6x    1.2x / 1.3x    3.0x / 2.6x    3.0x / 2.6x
-NFC, Latin-1                    39x / 31x      1.8x / 1.9x    39x / 31x      39x / 31x
-NFC, Polish                     0.98x / 0.99x  1.9x / 1.4x    1.1x / 1.0x    2.3x / 2.5x
-NFC, English with curly quotes  0.99x / 0.99x  0.86x / 1.2x   1.1x / 1.0x    0.94x / 1.3x
-NFC, Cyrillic                   1.0x / 1.0x    0.88x / 0.51x  1.1x / 1.0x    1.1x / 1.0x
-NFC, Chinese                    1.0x / 1.0x    0.88x / 0.64x  1.1x / 1.0x    1.1x / 0.89x
-NFKC, Latin-1                   1.0x / 1.0x    0.80x / 0.86x  1.1x / 1.0x    1.4x / 1.7x
-NFKC, Cyrillic                  0.99x / 1.0x   1.1x / 0.51x   1.1x / 1.0x    1.3x / 1.0x
+NFC, Latin-1, 5 characters      1.2x / 1.3x    0.99x / 1.2x   1.3x / 1.3x    1.2x / 1.2x
+NFC, Latin-1, 40 characters     2.9x / 3.6x    1.2x / 2.4x    3.0x / 3.7x    3.0x / 3.4x
+NFC, Latin-1                    39x / 57x      1.8x / 4.6x    39x / 59x      39x / 53x
+NFC, Polish                     0.98x / 1.0x   1.9x / 4.3x    1.1x / 1.0x    2.3x / 4.2x
+NFC, English with curly quotes  0.99x / 1.0x   0.86x / 1.7x   1.1x / 1.0x    0.94x / 2.0x
+NFC, Cyrillic                   1.0x / 0.99x   0.88x / 1.2x   1.1x / 1.0x    1.1x / 1.2x
+NFC, Chinese                    1.0x / 1.0x    0.88x / 1.0x   1.1x / 1.0x    1.1x / 1.0x
+NFKC, Latin-1                   1.0x / 1.0x    0.80x / 2.0x   1.1x / 1.0x    1.4x / 1.3x
+NFKC, Cyrillic                  0.99x / 1.0x   1.1x / 1.2x    1.1x / 1.0x    1.3x / 1.2x
 ==============================  =============  =============  =============  =============
+
+The builds follow common Python distributions. The M4 build uses Apple Clang
+with PGO and LTO, like the macOS installer from python.org. GCC uses PGO and
+LTO, like the Docker images. Clang 23 is the toolchain of
+`python-build-standalone`_, which uv installs, with its PGO, full LTO and BOLT
+flags. One BOLT option, indirect call promotion, is left out because it crashed
+``llvm-bolt`` on some builds. Windows is not measured.
+
+Skipping lookups makes some text slower on the M4 and with GCC, but nothing in
+the table is slower with Clang 23.
 
 On the M4, the early return alone makes NFKC slower. In ``main``, Clang gives
 NFKC a separate loop for each string width, and it stops doing so after any
 change to the function. Splitting the loop in the source fixes this. "Early,
 split" has no slowdown above the noise in these tables. "Both, split" also
 makes ``is_normalized()`` slower on Cyrillic: 0.68x on the M4 and 0.76x with
-GCC.
+GCC, but 1.2x with Clang 23.
 
 Noise: two runs of the same build differ by up to 4% on the M4 in nearly all
 cases. On x86-64, differences below about 10% are noise. NFD of decomposed
-French, not shown, varies by up to 1.8x between two GCC builds of ``main``. The
-Clang builds on x86-64 cover only the ``unicodedata`` module, without PGO.
+French, not shown, varies by up to 1.8x between two GCC builds of ``main``.
 
 Hex decoding
 ^^^^^^^^^^^^
@@ -419,6 +428,7 @@ text, the other copyright holders and the history of the software.
 .. _164749: https://github.com/python/cpython/pull/164749
 .. _eendebakpt's branch: https://github.com/eendebakpt/cpython/tree/unicodedata-quickcheck-skip-lookup
 .. _claude/project-thread-v78lgg: https://github.com/artemisart/cpython/tree/claude/project-thread-v78lgg
+.. _python-build-standalone: https://github.com/astral-sh/python-build-standalone
 .. _int-mul-blocks: https://github.com/artemisart/cpython/tree/int-mul-blocks
 .. _int-inline-results: https://github.com/artemisart/cpython/tree/int-inline-results
 .. _claude/project-thread-67bs20: https://github.com/artemisart/cpython/tree/claude/project-thread-67bs20
