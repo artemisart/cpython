@@ -125,6 +125,51 @@ Some operations are still slower than upstream. At 1,000 items,
 GCC, some UTF-16 and UTF-32 encoding at 0.7x to 0.9x with both, and
 ``splitlines()`` on strings with characters above U+FFFF at 0.4x with GCC.
 
+Ideas reused from merged upstream changes
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Branch: `claude/project-thread-7xrpqf`_, one commit per row
+
+Each change applies the idea of a past upstream change to code that it did not
+cover. Speedups are relative to upstream ``main`` (``9c9af0b``), on x86-64
+Linux (Xeon) with GCC 13, PGO and link-time optimization. Only single
+operations were measured, not whole programs:
+
+===========================================  ==================  ==============
+Operation                                    Idea from           Speedup
+===========================================  ==================  ==============
+``hasattr()`` and ``getattr()`` with a       gh-157840           5.2x to 5.5x
+default on ``super()``, missing attribute
+``bytearray.extend()`` with a list or tuple  ``bytearray()``     1.7x (10
+of ints                                      constructor         items), 4.6x to
+                                                                 4.8x (1,000)
+``tuple()`` of a set, dict or dict keys      gh-158660           1.05x (2
+                                                                 items), 1.7x to
+                                                                 1.8x (10), 2.7x
+                                                                 to 3.0x (100)
+``tuple(dict.items())``                      gh-158660           1.1x (10
+                                                                 items), 1.3x
+                                                                 (100)
+``array.array`` of type ``b``, ``B``, ``h``  gh-162507           1.6x (one
+or ``H``, storing ints                                           item), 2.6x
+                                                                 (from a list)
+``timedelta`` times or divided by a number,  gh-162467           1.5x to 2.4x
+``%``, and the constructor
+``__fspath__``, ``__length_hint__``,         gh-157526           1.2x to 1.3x
+``__reversed__`` and ``__complex__``                             (about 15 ns)
+written in Python
+``reversed()`` of a list or dict             gh-157526           1.1x
+===========================================  ==================  ==============
+
+Operations that the branch does not change stay within 6% of upstream. None of
+the changed operations is slower: ``tuple(d.values())`` with 2 items and
+``timedelta`` results over 292,000 years are unchanged.
+
+Two ideas were dropped. Swapping bytes in one step in ``struct``, like
+gh-158567, made no difference with GCC (0.96x to 1.09x). A fast path for
+indexing ``range`` was not tried, because upstream declined a similar one in
+gh-155385.
+
 Interpreter hot paths
 ^^^^^^^^^^^^^^^^^^^^^
 
@@ -345,6 +390,7 @@ text, the other copyright holders and the history of the software.
 .. _inline-long-from-long-for-iter-range: https://github.com/artemisart/cpython/tree/inline-long-from-long-for-iter-range
 .. _pgo-long-inputs: https://github.com/artemisart/cpython/tree/pgo-long-inputs
 .. _claude/project-thread-simbx3: https://github.com/artemisart/cpython/tree/claude/project-thread-simbx3
+.. _claude/project-thread-7xrpqf: https://github.com/artemisart/cpython/tree/claude/project-thread-7xrpqf
 .. _base85-decode-speed: https://github.com/artemisart/cpython/tree/base85-decode-speed
 .. _base64-simd: https://github.com/artemisart/cpython/tree/base64-simd
 .. _vec/ascii-runs: https://github.com/artemisart/cpython/tree/vec/ascii-runs
