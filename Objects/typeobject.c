@@ -3191,6 +3191,13 @@ _PyObject_MaybeCallSpecialNoArgs(PyObject *self, PyObject *attr)
 }
 
 PyObject *
+_PyObject_MaybeCallSpecialNoArgsNotNone(PyObject *self, PyObject *attr,
+                                        int *attr_is_none)
+{
+    return maybe_call_special_no_args(self, attr, attr_is_none);
+}
+
+PyObject *
 _PyObject_MaybeCallSpecialOneArg(PyObject *self, PyObject *attr, PyObject *arg)
 {
     return maybe_call_special_one_arg(self, attr, arg, NULL);

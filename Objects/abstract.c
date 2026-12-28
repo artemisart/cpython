@@ -95,7 +95,7 @@ _PyObject_HasLen(PyObject *o) {
 Py_ssize_t
 PyObject_LengthHint(PyObject *o, Py_ssize_t defaultvalue)
 {
-    PyObject *hint, *result;
+    PyObject *result;
     Py_ssize_t res;
     if (_PyObject_HasLen(o)) {
         res = PyObject_Length(o);
@@ -111,17 +111,12 @@ PyObject_LengthHint(PyObject *o, Py_ssize_t defaultvalue)
             return res;
         }
     }
-    hint = _PyObject_LookupSpecial(o, &_Py_ID(__length_hint__));
-    if (hint == NULL) {
-        if (PyErr_Occurred()) {
-            return -1;
-        }
-        return defaultvalue;
-    }
-    result = _PyObject_CallNoArgs(hint);
-    Py_DECREF(hint);
+    result = _PyObject_MaybeCallSpecialNoArgs(o, &_Py_ID(__length_hint__));
     if (result == NULL) {
         PyThreadState *tstate = _PyThreadState_GET();
+        if (!_PyErr_Occurred(tstate)) {
+            return defaultvalue;
+        }
         if (_PyErr_ExceptionMatches(tstate, PyExc_TypeError)) {
             _PyErr_Clear(tstate);
             return defaultvalue;

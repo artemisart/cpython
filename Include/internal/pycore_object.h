@@ -952,6 +952,12 @@ PyAPI_FUNC(int) _PyObject_LookupSpecialMethod(PyObject *attr, _PyStackRef *metho
 PyAPI_FUNC(PyObject *)
 _PyObject_MaybeCallSpecialNoArgs(PyObject *self, PyObject *attr);
 
+// Same, but do not call an attribute that is None: set *attr_is_none to 1 and
+// return NULL without an exception instead.
+extern PyObject *
+_PyObject_MaybeCallSpecialNoArgsNotNone(PyObject *self, PyObject *attr,
+                                        int *attr_is_none);
+
 PyAPI_FUNC(PyObject *)
 _PyObject_MaybeCallSpecialOneArg(PyObject *self, PyObject *attr, PyObject *arg);
 

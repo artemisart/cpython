@@ -511,13 +511,9 @@ PyComplex_ImagAsDouble(PyObject *op)
 static PyObject *
 try_complex_special_method(PyObject *op)
 {
-    PyObject *f;
-
-    f = _PyObject_LookupSpecial(op, &_Py_ID(__complex__));
-    if (f) {
-        PyObject *res = _PyObject_CallNoArgs(f);
-        Py_DECREF(f);
-        if (!res || PyComplex_CheckExact(res)) {
+    PyObject *res = _PyObject_MaybeCallSpecialNoArgs(op, &_Py_ID(__complex__));
+    if (res) {
+        if (PyComplex_CheckExact(res)) {
             return res;
         }
         if (!PyComplex_Check(res)) {

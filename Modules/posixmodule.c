@@ -24,7 +24,7 @@
 #include "pycore_lock.h"          // PyMutex_LockFast()
 #include "pycore_long.h"          // _PyLong_IsNegative()
 #include "pycore_moduleobject.h"  // _PyModule_GetState()
-#include "pycore_object.h"        // _PyObject_LookupSpecial()
+#include "pycore_object.h"        // _PyObject_MaybeCallSpecialNoArgsNotNone()
 #include "pycore_pylifecycle.h"   // _PyOS_URandom()
 #include "pycore_pystate.h"       // _PyInterpreterState_GET()
 #include "pycore_signal.h"        // Py_NSIG
@@ -1474,16 +1474,16 @@ path_converter(PyObject *o, void *p)
 
     if (!is_index && !is_unicode && !is_bytes) {
         /* Inline PyOS_FSPath() for better error messages. */
-        PyObject *func, *res;
+        PyObject *res;
+        int is_none;
 
-        func = _PyObject_LookupSpecial(o, &_Py_ID(__fspath__));
-        if ((NULL == func) || (func == Py_None)) {
-            goto error_format;
-        }
-        res = _PyObject_CallNoArgs(func);
-        Py_DECREF(func);
+        res = _PyObject_MaybeCallSpecialNoArgsNotNone(
+            o, &_Py_ID(__fspath__), &is_none);
         if (NULL == res) {
-            goto error_exit;
+            if (PyErr_Occurred()) {
+                goto error_exit;
+            }
+            goto error_format;
         }
         else if (PyUnicode_Check(res)) {
             is_unicode = 1;
@@ -17610,25 +17610,23 @@ PyOS_FSPath(PyObject *path)
 {
     /* For error message reasons, this function is manually inlined in
        path_converter(). */
-    PyObject *func = NULL;
     PyObject *path_repr = NULL;
+    int is_none;
 
     if (PyUnicode_Check(path) || PyBytes_Check(path)) {
         return Py_NewRef(path);
     }
 
-    func = _PyObject_LookupSpecial(path, &_Py_ID(__fspath__));
-    if ((NULL == func) || (func == Py_None)) {
+    path_repr = _PyObject_MaybeCallSpecialNoArgsNotNone(
+        path, &_Py_ID(__fspath__), &is_none);
+    if (NULL == path_repr) {
+        if (PyErr_Occurred()) {
+            return NULL;
+        }
         return PyErr_Format(PyExc_TypeError,
                             "expected str, bytes or os.PathLike object, "
                             "not %.200s",
                             _PyType_Name(Py_TYPE(path)));
-    }
-
-    path_repr = _PyObject_CallNoArgs(func);
-    Py_DECREF(func);
-    if (NULL == path_repr) {
-        return NULL;
     }
 
     if (!(PyUnicode_Check(path_repr) || PyBytes_Check(path_repr))) {

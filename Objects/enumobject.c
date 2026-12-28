@@ -304,24 +304,20 @@ reversed_new_impl(PyTypeObject *type, PyObject *seq)
 /*[clinic end generated code: output=f7854cc1df26f570 input=7db568182ab28c59]*/
 {
     Py_ssize_t n;
-    PyObject *reversed_meth;
     reversedobject *ro;
+    int is_none;
 
-    reversed_meth = _PyObject_LookupSpecial(seq, &_Py_ID(__reversed__));
-    if (reversed_meth == Py_None) {
-        Py_DECREF(reversed_meth);
+    PyObject *res = _PyObject_MaybeCallSpecialNoArgsNotNone(
+        seq, &_Py_ID(__reversed__), &is_none);
+    if (is_none) {
         PyErr_Format(PyExc_TypeError,
                      "'%.200s' object is not reversible",
                      Py_TYPE(seq)->tp_name);
         return NULL;
     }
-    if (reversed_meth != NULL) {
-        PyObject *res = _PyObject_CallNoArgs(reversed_meth);
-        Py_DECREF(reversed_meth);
+    if (res != NULL || PyErr_Occurred()) {
         return res;
     }
-    else if (PyErr_Occurred())
-        return NULL;
 
     if (!PySequence_Check(seq)) {
         PyErr_Format(PyExc_TypeError,
