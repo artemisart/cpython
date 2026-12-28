@@ -664,6 +664,34 @@ class TestSuper(unittest.TestCase):
         self.assertIs(u.__thisclass__, C)
         self.assertIs(u.__self_class__, E)
 
+    def test_optional_attribute(self):
+        class C:
+            x = 1
+            @property
+            def attribute_error(self):
+                raise AttributeError
+            @property
+            def value_error(self):
+                raise ValueError
+        class D(C):
+            pass
+
+        for s in super(D, D()), super(D, D), super(D):
+            with self.subTest(s=s):
+                bound = s.__self__ is not None
+                self.assertEqual(hasattr(s, 'x'), bound)
+                self.assertEqual(getattr(s, 'x', None), 1 if bound else None)
+                self.assertFalse(hasattr(s, 'missing'))
+                self.assertIsNone(getattr(s, 'missing', None))
+                self.assertTrue(hasattr(s, '__thisclass__'))
+                self.assertIs(getattr(s, '__class__', None), super)
+                with self.assertRaises(AttributeError):
+                    s.missing
+        s = super(D, D())
+        self.assertFalse(hasattr(s, 'attribute_error'))
+        with self.assertRaises(ValueError):
+            hasattr(s, 'value_error')
+
 
 if __name__ == "__main__":
     unittest.main()

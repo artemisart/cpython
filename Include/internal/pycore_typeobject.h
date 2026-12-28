@@ -115,6 +115,9 @@ extern PyObject* _Py_type_getattro_impl(PyTypeObject *type, PyObject *name,
 extern PyObject* _Py_type_getattro(PyObject *type, PyObject *name);
 extern _PyStackRef _Py_type_getattro_stackref(PyTypeObject *type, PyObject *name,
                                               int *suppress_missing_attribute);
+extern PyObject* _Py_super_getattro_impl(PyObject *super, PyObject *name,
+                                         int suppress);
+extern PyObject* _Py_super_getattro(PyObject *super, PyObject *name);
 
 extern PyObject* _Py_BaseObject_RichCompare(PyObject* self, PyObject* other, int op);
 

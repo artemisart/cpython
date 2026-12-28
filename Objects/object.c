@@ -1448,6 +1448,12 @@ PyObject_GetOptionalAttr(PyObject *v, PyObject *name, PyObject **result)
         }
         return 0;
     }
+    else if (tp->tp_getattro == _Py_super_getattro) {
+        *result = _Py_super_getattro_impl(v, name, 1);
+        if (*result == NULL && !PyErr_Occurred()) {
+            return 0;
+        }
+    }
     else if (tp->tp_getattro != NULL) {
         *result = (*tp->tp_getattro)(v, name);
     }

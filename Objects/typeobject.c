@@ -12949,7 +12949,8 @@ _PySuper_LookupDescr(PyTypeObject *su_type, PyTypeObject *su_obj_type, PyObject 
 // and setting `*method = 1` means we found one.
 static PyObject *
 do_super_lookup(superobject *su, PyTypeObject *su_type, PyObject *su_obj,
-                PyTypeObject *su_obj_type, PyObject *name, int *method)
+                PyTypeObject *su_obj_type, PyObject *name, int *method,
+                int suppress)
 {
     PyObject *res;
     int temp_su = 0;
@@ -12991,15 +12992,18 @@ do_super_lookup(superobject *su, PyTypeObject *su_type, PyObject *su_obj,
         }
         temp_su = 1;
     }
-    res = PyObject_GenericGetAttr((PyObject *)su, name);
+    res = _PyObject_GenericGetAttrWithDict((PyObject *)su, name, NULL,
+                                           suppress);
     if (temp_su) {
         Py_DECREF(su);
     }
     return res;
 }
 
-static PyObject *
-super_getattro(PyObject *self, PyObject *name)
+/* If suppress is non-zero, return NULL without an exception if the attribute is
+   missing. An AttributeError raised by a descriptor is not suppressed. */
+PyObject *
+_Py_super_getattro_impl(PyObject *self, PyObject *name, int suppress)
 {
     superobject *su = superobject_CAST(self);
 
@@ -13010,7 +13014,14 @@ super_getattro(PyObject *self, PyObject *name)
         _PyUnicode_Equal(name, &_Py_ID(__class__)))
         return PyObject_GenericGetAttr(self, name);
 
-    return do_super_lookup(su, su->type, su->obj, su->obj_type, name, NULL);
+    return do_super_lookup(su, su->type, su->obj, su->obj_type, name, NULL,
+                           suppress);
+}
+
+PyObject *
+_Py_super_getattro(PyObject *self, PyObject *name)
+{
+    return _Py_super_getattro_impl(self, name, 0);
 }
 
 static PyTypeObject *
@@ -13084,13 +13095,14 @@ _PySuper_Lookup(PyTypeObject *su_type, PyObject *su_obj, PyObject *name, int *me
 {
     if (su_obj == Py_None) {
         /* Like super_init_impl(), treat None as an unbound super. */
-        return do_super_lookup(NULL, su_type, su_obj, NULL, name, method);
+        return do_super_lookup(NULL, su_type, su_obj, NULL, name, method, 0);
     }
     PyTypeObject *su_obj_type = supercheck(su_type, su_obj);
     if (su_obj_type == NULL) {
         return NULL;
     }
-    PyObject *res = do_super_lookup(NULL, su_type, su_obj, su_obj_type, name, method);
+    PyObject *res = do_super_lookup(NULL, su_type, su_obj, su_obj_type, name,
+                                    method, 0);
     Py_DECREF(su_obj_type);
     return res;
 }
@@ -13358,7 +13370,7 @@ PyTypeObject PySuper_Type = {
     0,                                          /* tp_hash */
     0,                                          /* tp_call */
     0,                                          /* tp_str */
-    super_getattro,                             /* tp_getattro */
+    _Py_super_getattro,                         /* tp_getattro */
     0,                                          /* tp_setattro */
     0,                                          /* tp_as_buffer */
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC |
