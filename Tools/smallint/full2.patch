@@ -1,0 +1,197 @@
+diff --git a/Include/cpython/longintrepr.h b/Include/cpython/longintrepr.h
+index 998ebe6..582734c 100644
+--- a/Include/cpython/longintrepr.h
++++ b/Include/cpython/longintrepr.h
+@@ -118,7 +118,7 @@ Py_DEPRECATED(3.14) PyAPI_FUNC(PyLongObject*) _PyLong_FromDigits(
+ #define _PyLong_NON_SIZE_BITS 3
+ 
+ 
+-static inline int
++static inline Py_ALWAYS_INLINE int
+ _PyLong_IsCompact(const PyLongObject* op) {
+     assert(PyType_HasFeature(op->ob_base.ob_type, Py_TPFLAGS_LONG_SUBCLASS));
+     return op->long_value.lv_tag < (2 << _PyLong_NON_SIZE_BITS);
+@@ -126,7 +126,7 @@ _PyLong_IsCompact(const PyLongObject* op) {
+ 
+ #define PyUnstable_Long_IsCompact _PyLong_IsCompact
+ 
+-static inline Py_ssize_t
++static inline Py_ALWAYS_INLINE Py_ssize_t
+ _PyLong_CompactValue(const PyLongObject *op)
+ {
+     Py_ssize_t sign;
+diff --git a/Include/internal/pycore_floatobject.h b/Include/internal/pycore_floatobject.h
+index fddf953..c5cc708 100644
+--- a/Include/internal/pycore_floatobject.h
++++ b/Include/internal/pycore_floatobject.h
+@@ -23,7 +23,7 @@ PyAPI_FUNC(void) _PyFloat_ExactDealloc(PyObject *op);
+ 
+ // Fast version of PyFloat_FromDouble(): reuse a float from the freelist of
+ // the current thread state without looking the thread state up.
+-static inline PyObject *
++static inline Py_ALWAYS_INLINE PyObject *
+ _PyFloat_FromDouble(PyThreadState *tstate, double fval)
+ {
+     PyFloatObject *op = (PyFloatObject *)_PyFreeList_Pop(
+diff --git a/Include/internal/pycore_freelist.h b/Include/internal/pycore_freelist.h
+index 7e32420..486e8b7 100644
+--- a/Include/internal/pycore_freelist.h
++++ b/Include/internal/pycore_freelist.h
+@@ -16,7 +16,7 @@ extern "C" {
+ #include "pycore_stats.h"               // OBJECT_STAT_INC
+ 
+ // Avoid a thread-local lookup when the interpreter already has the tstate.
+-static inline struct _Py_freelists *
++static inline Py_ALWAYS_INLINE struct _Py_freelists *
+ _PyThreadState_GetFreelists(PyThreadState *tstate)
+ {
+     assert(tstate == _PyThreadState_GET());
+@@ -83,7 +83,7 @@ _PyFreeList_Free(struct _Py_freelist *fl, void *obj, Py_ssize_t maxsize,
+     }
+ }
+ 
+-static inline void *
++static inline Py_ALWAYS_INLINE void *
+ _PyFreeList_PopNoStats(struct _Py_freelist *fl)
+ {
+     void *obj = fl->freelist;
+@@ -95,7 +95,7 @@ _PyFreeList_PopNoStats(struct _Py_freelist *fl)
+     return obj;
+ }
+ 
+-static inline PyObject *
++static inline Py_ALWAYS_INLINE PyObject *
+ _PyFreeList_Pop(struct _Py_freelist *fl)
+ {
+     PyObject *op = _PyFreeList_PopNoStats(fl);
+diff --git a/Include/internal/pycore_long.h b/Include/internal/pycore_long.h
+index 21a0a51..beaa844 100644
+--- a/Include/internal/pycore_long.h
++++ b/Include/internal/pycore_long.h
+@@ -294,7 +294,7 @@ _PyLong_SameSign(const PyLongObject *a, const PyLongObject *b)
+ }
+ 
+ /* Initialize the tag of a freshly-allocated int. */
+-static inline void
++static inline Py_ALWAYS_INLINE void
+ _PyLong_InitTag(PyLongObject *op)
+ {
+     assert(PyLong_Check(op));
+@@ -304,7 +304,7 @@ _PyLong_InitTag(PyLongObject *op)
+ #define TAG_FROM_SIGN_AND_SIZE(sign, size) \
+     ((uintptr_t)(1 - (sign)) | ((uintptr_t)(size) << NON_SIZE_BITS))
+ 
+-static inline void
++static inline Py_ALWAYS_INLINE void
+ _PyLong_SetSignAndDigitCount(PyLongObject *op, int sign, Py_ssize_t size)
+ {
+     assert(size >= 0);
+@@ -347,13 +347,13 @@ _PyLong_FlipSign(PyLongObject *op)
+ #define _PyLong_FALSE_TAG TAG_FROM_SIGN_AND_SIZE(0, 0)
+ #define _PyLong_TRUE_TAG TAG_FROM_SIGN_AND_SIZE(1, 1)
+ 
+-static inline int
++static inline Py_ALWAYS_INLINE int
+ _PyLong_CheckExactAndCompact(PyObject *op)
+ {
+     return PyLong_CheckExact(op) && _PyLong_IsCompact((const PyLongObject *)op);
+ }
+ 
+-static inline int
++static inline Py_ALWAYS_INLINE int
+ _PyLong_IsMediumInt(stwodigits x)
+ {
+     /* Take care that we are comparing unsigned values. */
+@@ -364,7 +364,7 @@ _PyLong_IsMediumInt(stwodigits x)
+ // Create a medium int using the given freelists. Return NULL without setting
+ // an exception on allocation failure, so that specialized integer operations
+ // can fall back to the generic operation.
+-static inline PyObject *
++static inline Py_ALWAYS_INLINE PyObject *
+ _PyLong_TryFromMedium(struct _Py_freelists *freelists, sdigit x)
+ {
+     assert(!_PY_IS_SMALL_INT(x));
+@@ -422,7 +422,7 @@ _PyLong_FromLongFast(long ival)
+ }
+ 
+ // Return a borrowed stack reference to a cached small int.
+-static inline _PyStackRef
++static inline Py_ALWAYS_INLINE _PyStackRef
+ _PyLong_SmallIntStackRef(long ival)
+ {
+     assert(_PY_IS_SMALL_INT(ival));
+@@ -449,7 +449,7 @@ _PyLong_TryFromCompact(PyThreadState *tstate, stwodigits x)
+ }
+ 
+ // Return PyStackRef_NULL with an exception set on allocation failure.
+-static inline _PyStackRef
++static inline Py_ALWAYS_INLINE _PyStackRef
+ _PyLong_TryFromSTwoDigits(PyThreadState *tstate, stwodigits x)
+ {
+     if (_PY_IS_SMALL_INT(x)) {
+diff --git a/Include/internal/pycore_object.h b/Include/internal/pycore_object.h
+index f655274..7fb2531 100644
+--- a/Include/internal/pycore_object.h
++++ b/Include/internal/pycore_object.h
+@@ -416,7 +416,7 @@ static inline void Py_DECREF_MORTAL(const char *filename, int lineno, PyObject *
+ }
+ #define Py_DECREF_MORTAL(op) Py_DECREF_MORTAL(__FILE__, __LINE__, _PyObject_CAST(op))
+ 
+-static inline void _Py_DECREF_MORTAL_SPECIALIZED(const char *filename, int lineno, PyObject *op, destructor destruct)
++static inline Py_ALWAYS_INLINE void _Py_DECREF_MORTAL_SPECIALIZED(const char *filename, int lineno, PyObject *op, destructor destruct)
+ {
+     if (op->ob_refcnt <= 0) {
+         _Py_NegativeRefcount(filename, lineno, op);
+@@ -448,7 +448,7 @@ static inline void Py_DECREF_MORTAL(PyObject *op)
+ }
+ #define Py_DECREF_MORTAL(op) Py_DECREF_MORTAL(_PyObject_CAST(op))
+ 
+-static inline void Py_DECREF_MORTAL_SPECIALIZED(PyObject *op, destructor destruct)
++static inline Py_ALWAYS_INLINE void Py_DECREF_MORTAL_SPECIALIZED(PyObject *op, destructor destruct)
+ {
+     assert(!_Py_IsStaticImmortal(op));
+     _Py_DECREF_STAT_INC();
+@@ -471,7 +471,7 @@ static inline void Py_DECREF_MORTAL_SPECIALIZED(PyObject *op, destructor destruc
+    _PyObject_InitVar() is the fast version of PyObject_InitVar().
+ 
+    These inline functions must not be called with op=NULL. */
+-static inline void
++static inline Py_ALWAYS_INLINE void
+ _PyObject_NewReference(PyObject *op)
+ {
+ #if defined(Py_GIL_DISABLED) || defined(Py_REF_DEBUG) || defined(Py_TRACE_REFS)
+diff --git a/Include/internal/pycore_stackref.h b/Include/internal/pycore_stackref.h
+index 9495ccc..7a60d83 100644
+--- a/Include/internal/pycore_stackref.h
++++ b/Include/internal/pycore_stackref.h
+@@ -580,7 +580,7 @@ PyStackRef_FromPyObjectSteal(PyObject *obj)
+ #endif
+ }
+ 
+-static inline _PyStackRef
++static inline Py_ALWAYS_INLINE _PyStackRef
+ PyStackRef_FromPyObjectStealMortal(PyObject *obj)
+ {
+     assert(obj != NULL);
+@@ -705,7 +705,7 @@ PyStackRef_CLOSE(_PyStackRef ref)
+ }
+ #endif
+ 
+-static inline void
++static inline Py_ALWAYS_INLINE void
+ PyStackRef_CLOSE_SPECIALIZED(_PyStackRef ref, destructor destruct)
+ {
+     assert(!PyStackRef_IsNull(ref));
+diff --git a/Modules/_json.c b/Modules/_json.c
+index 038c760..a775fc2 100644
+--- a/Modules/_json.c
++++ b/Modules/_json.c
+@@ -128,7 +128,7 @@ write_ascii_literal(PyUnicodeWriter *writer, const char *str, Py_ssize_t len)
+ {
+     _PyUnicodeWriter *w = (_PyUnicodeWriter *)writer;
+     if (w->kind == PyUnicode_1BYTE_KIND && len <= w->size - w->pos) {
+-        memcpy(w->data + w->pos, str, len);
++        memcpy((char *)w->data + w->pos, str, len);
+         w->pos += len;
+         return 0;
+     }

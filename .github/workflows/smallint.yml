@@ -1,0 +1,102 @@
+name: small int benchmark (temporary)
+on:
+  push:
+    branches: [claude/project-thread-0r0k0x]
+    paths: [.github/workflows/smallint.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+        cc: [gcc, clang, msvc]
+        name: [main, small, small2, main2]
+        exclude:
+          - {os: ubuntu-24.04, cc: msvc}
+          - {os: ubuntu-24.04-arm, cc: msvc}
+          - {os: ubuntu-24.04-arm, cc: clang}
+          - {os: windows-2025, cc: gcc}
+          - {os: windows-2025, cc: clang}
+        include:
+          - {os: windows-2025, cc: msvc, name: old, ref: f9c9b79e0aacd850a0b1e1d9e4ca3e9d755a36ab}
+          - {os: windows-2025, cc: msvc, name: full, ref: ccc9ed4882f32ba681d825ff1f4625ddca1011c8}
+          - {os: windows-2025, cc: msvc, name: full2, ref: ccc9ed4882f32ba681d825ff1f4625ddca1011c8}
+    name: ${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, ref: "${{ matrix.ref || '9c9af0be82e3e537bb0b9744784b07254b7053b0' }}"}
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, path: _bench}
+      - shell: bash
+        run: |
+          p=_bench/Tools/smallint/${{ matrix.name }}.patch
+          if [ -f $p ]; then git apply --ignore-whitespace $p; git diff --stat | tail -20; fi
+      - if: runner.os == 'Windows'
+        shell: cmd
+        run: PCbuild\build.bat -e -p x64 --no-tkinter --no-ssl --pgo
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p /tmp/x && cp PCbuild/amd64/*.exe PCbuild/amd64/*.dll PCbuild/amd64/*.pyd PCbuild/amd64/pybuilddir.txt /tmp/x/ || true
+          tar czf py.tgz -C /tmp/x .
+      - if: runner.os != 'Windows'
+        run: |
+          sudo apt-get update -q; sudo apt-get install -qy zlib1g-dev libbz2-dev liblzma-dev libffi-dev libssl-dev libsqlite3-dev uuid-dev libzstd-dev clang-18 lld-18 llvm-18 libclang-rt-18-dev
+          if [ ${{ matrix.cc }} = clang ]; then export PATH=/usr/lib/llvm-18/bin:$PATH CC=clang CXX=clang++ ; else export CC=gcc-13; fi
+          ./configure -q --prefix=/tmp/py/${{ matrix.name }} --enable-optimizations --with-lto --with-ensurepip=no
+          make -s -j4 > make.log 2>&1 || (tail -50 make.log; exit 1)
+          make -s install > inst.log 2>&1
+          tar czf py.tgz --exclude=test -C /tmp/py ${{ matrix.name }}
+      - uses: actions/upload-artifact@v4
+        with: {name: "${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.name }}", path: py.tgz, retention-days: 2}
+      - if: runner.os == 'Windows' && (matrix.name == 'small' || matrix.name == 'small2' || matrix.name == 'full' || matrix.name == 'full2')
+        shell: cmd
+        run: PCbuild\amd64\python.exe -m test -j4 --timeout 900
+  bench:
+    needs: build
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, cc: gcc, names: main small small2 main2}
+          - {os: ubuntu-24.04, cc: clang, names: main small small2 main2}
+          - {os: ubuntu-24.04-arm, cc: gcc, names: main small small2 main2}
+          - {os: windows-2025, cc: msvc, names: main small small2 main2 old full full2}
+    name: bench-${{ matrix.os }}-${{ matrix.cc }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run: {shell: bash}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, path: tools}
+      - if: runner.os == 'Windows'
+        uses: actions/checkout@v4
+        with: {persist-credentials: false, ref: 9c9af0be82e3e537bb0b9744784b07254b7053b0, path: src}
+      - if: runner.os == 'Windows'
+        uses: actions/checkout@v4
+        with: {persist-credentials: false, ref: f9c9b79e0aacd850a0b1e1d9e4ca3e9d755a36ab, path: srcold}
+      - uses: actions/download-artifact@v4
+        with: {path: art, pattern: "${{ matrix.os }}-${{ matrix.cc }}-*"}
+      - run: |
+          mkdir -p /tmp/py res
+          for v in ${{ matrix.names }}; do
+            t=art/${{ matrix.os }}-${{ matrix.cc }}-$v/py.tgz
+            if [ $RUNNER_OS = Windows ]; then
+              d=src; case $v in old|full*) d=srcold;; esac
+              mkdir -p $d/PCbuild/$v; tar xzf $t -C $d/PCbuild/$v; echo "./$d/PCbuild/$v/python.exe" > $v.path
+            else
+              tar xzf $t -C /tmp/py; echo /tmp/py/$v/bin/python3 > $v.path
+            fi
+            $(cat $v.path) -VV || true
+          done
+          (lscpu || true) | head -20
+          for r in 1 2 3 4 5 6; do for v in ${{ matrix.names }}; do
+            $(cat $v.path) tools/Tools/smallint/bench_int.py 1 5 > res/$v.$r.json || echo "fail $v"
+          done; done
+          for f in res/*.json; do echo "RES $f $(cat $f)"; done

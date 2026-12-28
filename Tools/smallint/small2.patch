@@ -1,0 +1,691 @@
+diff --git a/Include/internal/pycore_freelist.h b/Include/internal/pycore_freelist.h
+index 3a41ec4..0925dda 100644
+--- a/Include/internal/pycore_freelist.h
++++ b/Include/internal/pycore_freelist.h
+@@ -10,10 +10,23 @@ extern "C" {
+ 
+ #include "pycore_freelist_state.h"      // struct _Py_freelists
+ #include "pycore_interp_structs.h"      // PyInterpreterState
++#include "pycore_object.h"              // _PyObject_NewReference()
+ #include "pycore_pyatomic_ft_wrappers.h" // FT_ATOMIC_STORE_PTR_RELAXED()
+ #include "pycore_pystate.h"             // _PyThreadState_GET
+ #include "pycore_stats.h"               // OBJECT_STAT_INC
+ 
++// Same as _Py_freelists_GET(), but avoids looking up the thread state.
++static inline struct _Py_freelists *
++_PyThreadState_GetFreelists(PyThreadState *tstate)
++{
++    assert(tstate == _PyThreadState_GET());
++#ifdef Py_GIL_DISABLED
++    return &((_PyThreadStateImpl *)tstate)->freelists;
++#else
++    return &tstate->interp->object_state.freelists;
++#endif
++}
++
+ static inline struct _Py_freelists *
+ _Py_freelists_GET(void)
+ {
+@@ -89,7 +102,7 @@ _PyFreeList_Pop(struct _Py_freelist *fl)
+     PyObject *op = _PyFreeList_PopNoStats(fl);
+     if (op != NULL) {
+         OBJECT_STAT_INC(from_freelist);
+-        _Py_NewReference(op);
++        _PyObject_NewReference(op);
+     }
+     return op;
+ }
+diff --git a/Include/internal/pycore_long.h b/Include/internal/pycore_long.h
+index 17a820e..f86d1f9 100644
+--- a/Include/internal/pycore_long.h
++++ b/Include/internal/pycore_long.h
+@@ -9,7 +9,10 @@ extern "C" {
+ #endif
+ 
+ #include "pycore_bytesobject.h"   // _PyBytesWriter
++#include "pycore_freelist.h"      // _PyFreeList_Pop()
++#include "pycore_object.h"        // _PyObject_Init()
+ #include "pycore_runtime.h"       // _Py_SINGLETON()
++#include "pycore_stackref.h"      // _PyStackRef
+ 
+ /*
+  * Default int base conversion size limitation: Denial of Service prevention.
+@@ -113,10 +116,6 @@ PyAPI_DATA(PyObject*) _PyLong_Rshift(PyObject *, int64_t);
+ // Export for 'math' shared extension
+ PyAPI_DATA(PyObject*) _PyLong_Lshift(PyObject *, int64_t);
+ 
+-PyAPI_FUNC(_PyStackRef) _PyCompactLong_Add(PyLongObject *left, PyLongObject *right);
+-PyAPI_FUNC(_PyStackRef) _PyCompactLong_Multiply(PyLongObject *left, PyLongObject *right);
+-PyAPI_FUNC(_PyStackRef) _PyCompactLong_Subtract(PyLongObject *left, PyLongObject *right);
+-
+ // Export for 'binascii' shared extension.
+ PyAPI_DATA(unsigned char) _PyLong_DigitValue[256];
+ 
+@@ -346,6 +345,67 @@ _PyLong_CheckExactAndCompact(PyObject *op)
+     return PyLong_CheckExact(op) && _PyLong_IsCompact((const PyLongObject *)op);
+ }
+ 
++static inline int
++_PyLong_IsMediumInt(stwodigits x)
++{
++    /* Take care that we are comparing unsigned values. */
++    twodigits x_plus_mask = ((twodigits)x) + PyLong_MASK;
++    return x_plus_mask < ((twodigits)PyLong_MASK) + PyLong_BASE;
++}
++
++/* Create a compact int. Do not raise.
++ * Return PyStackRef_NULL if x is not compact or if it fails to allocate. */
++static inline _PyStackRef
++_PyCompactLong_FromSTwoDigits(PyThreadState *tstate, stwodigits x)
++{
++    if (_PY_IS_SMALL_INT(x)) {
++        return PyStackRef_FromPyObjectBorrow(
++            (PyObject *)&_PyLong_SMALL_INTS[_PY_NSMALLNEGINTS + (sdigit)x]);
++    }
++    if (!_PyLong_IsMediumInt(x)) {
++        return PyStackRef_NULL;
++    }
++    struct _Py_freelists *freelists = _PyThreadState_GetFreelists(tstate);
++    PyLongObject *v = (PyLongObject *)_PyFreeList_Pop(&freelists->ints);
++    if (v == NULL) {
++        v = (PyLongObject *)PyObject_Malloc(sizeof(PyLongObject));
++        if (v == NULL) {
++            return PyStackRef_NULL;
++        }
++        _PyObject_Init((PyObject *)v, &PyLong_Type);
++        _PyLong_InitTag(v);
++    }
++    _PyLong_SetSignAndDigitCount(v, x < 0 ? -1 : 1, 1);
++    v->long_value.ob_digit[0] = (digit)(x < 0 ? -x : x);
++    return PyStackRef_FromPyObjectStealMortal((PyObject *)v);
++}
++
++/* These functions return PyStackRef_NULL if the result is not compact,
++ * or if they fail to allocate, but never raise. */
++static inline _PyStackRef
++_PyCompactLong_Add(PyThreadState *tstate, PyLongObject *a, PyLongObject *b)
++{
++    assert(_PyLong_BothAreCompact(a, b));
++    stwodigits v = (stwodigits)_PyLong_CompactValue(a) + _PyLong_CompactValue(b);
++    return _PyCompactLong_FromSTwoDigits(tstate, v);
++}
++
++static inline _PyStackRef
++_PyCompactLong_Subtract(PyThreadState *tstate, PyLongObject *a, PyLongObject *b)
++{
++    assert(_PyLong_BothAreCompact(a, b));
++    stwodigits v = (stwodigits)_PyLong_CompactValue(a) - _PyLong_CompactValue(b);
++    return _PyCompactLong_FromSTwoDigits(tstate, v);
++}
++
++static inline _PyStackRef
++_PyCompactLong_Multiply(PyThreadState *tstate, PyLongObject *a, PyLongObject *b)
++{
++    assert(_PyLong_BothAreCompact(a, b));
++    stwodigits v = (stwodigits)_PyLong_CompactValue(a) * _PyLong_CompactValue(b);
++    return _PyCompactLong_FromSTwoDigits(tstate, v);
++}
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/Include/internal/pycore_object.h b/Include/internal/pycore_object.h
+index 30333e1..e959197 100644
+--- a/Include/internal/pycore_object.h
++++ b/Include/internal/pycore_object.h
+@@ -466,10 +466,27 @@ static inline void Py_DECREF_MORTAL_SPECIALIZED(PyObject *op, destructor destruc
+ #endif
+ 
+ /* Inline functions trading binary compatibility for speed:
++   _PyObject_NewReference() is the fast version of _Py_NewReference(),
+    _PyObject_Init() is the fast version of PyObject_Init(), and
+    _PyObject_InitVar() is the fast version of PyObject_InitVar().
+ 
+    These inline functions must not be called with op=NULL. */
++static inline void
++_PyObject_NewReference(PyObject *op)
++{
++#if defined(Py_GIL_DISABLED) || defined(Py_REF_DEBUG) || defined(Py_TRACE_REFS)
++    _Py_NewReference(op);
++#else
++    // Skip the immortal object check in Py_SET_REFCNT; always set refcnt to 1
++#  if SIZEOF_VOID_P > 4
++    op->ob_refcnt_full = 1;
++#  else
++    op->ob_refcnt = 1;
++#  endif
++    _PyReftracerTrack(op, PyRefTracer_CREATE);
++#endif
++}
++
+ static inline void
+ _PyObject_Init(PyObject *op, PyTypeObject *typeobj)
+ {
+diff --git a/Lib/test/test_opcache.py b/Lib/test/test_opcache.py
+index 08a6ef0..f0c6f00 100644
+--- a/Lib/test/test_opcache.py
++++ b/Lib/test/test_opcache.py
+@@ -2,6 +2,7 @@
+ import copy
+ import pickle
+ import dis
++import operator
+ import sys
+ import threading
+ import types
+@@ -1666,6 +1667,54 @@ def binary_op_bitwise_extend():
+         self.assert_specialized(binary_op_bitwise_extend, "BINARY_OP_EXTEND")
+         self.assert_no_opcode(binary_op_bitwise_extend, "BINARY_OP")
+ 
++    @cpython_only
++    @requires_specialization
++    def test_binary_op_int_result_size(self):
++        # The result can be a cached small int, a compact int, or too large
++        # for the specialized instructions.
++        def add(a, b):
++            return a + b
++
++        def subtract(a, b):
++            return a - b
++
++        def multiply(a, b):
++            return a * b
++
++        compact_max = (1 << sys.int_info.bits_per_digit) - 1
++        values = [0, 1, 2, 5, 6, 1023, 1024, 1025, compact_max - 1, compact_max]
++        values += [-value for value in values]
++        for func, generic, opcode in (
++            (add, operator.add, "BINARY_OP_ADD_INT"),
++            (subtract, operator.sub, "BINARY_OP_SUBTRACT_INT"),
++            (multiply, operator.mul, "BINARY_OP_MULTIPLY_INT"),
++        ):
++            for a in values:
++                for b in values:
++                    with self.subTest(opcode=opcode, a=a, b=b):
++                        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
++                            func(3, 4)
++                        self.assert_specialized(func, opcode)
++                        self.assertEqual(func(a, b), generic(a, b))
++
++    @cpython_only
++    @requires_specialization
++    def test_for_iter_range_value_size(self):
++        def for_iter_range(r):
++            result = []
++            for i in r:
++                result.append(i)
++            return result
++
++        for_iter_range(range(_testinternalcapi.SPECIALIZATION_THRESHOLD))
++        self.assert_specialized(for_iter_range, "FOR_ITER_RANGE")
++        compact_limit = 1 << sys.int_info.bits_per_digit
++        for middle in 0, -5, 1025, compact_limit, -compact_limit, 2**31 - 5:
++            with self.subTest(middle=middle):
++                r = range(middle - 3, middle + 4)
++                self.assertEqual(for_iter_range(r), [middle + i for i in range(-3, 4)])
++                self.assertEqual(for_iter_range(r[::-1]), [middle + i for i in range(3, -4, -1)])
++
+     @cpython_only
+     @requires_specialization
+     def test_load_super_attr(self):
+diff --git a/Modules/_testinternalcapi/test_cases.c.h b/Modules/_testinternalcapi/test_cases.c.h
+index 57c1344..4e1110d 100644
+--- a/Modules/_testinternalcapi/test_cases.c.h
++++ b/Modules/_testinternalcapi/test_cases.c.h
+@@ -218,7 +218,7 @@
+                 assert(PyLong_CheckExact(right_o));
+                 assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+                 STAT_INC(BINARY_OP, hit);
+-                res = _PyCompactLong_Add((PyLongObject *)left_o, (PyLongObject *)right_o);
++                res = _PyCompactLong_Add(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+                 if (PyStackRef_IsNull(res)) {
+                     UPDATE_MISS_STATS(BINARY_OP);
+                     assert(_PyOpcode_Deopt[opcode] == (BINARY_OP));
+@@ -612,7 +612,7 @@
+                 assert(PyLong_CheckExact(right_o));
+                 assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+                 STAT_INC(BINARY_OP, hit);
+-                res = _PyCompactLong_Multiply((PyLongObject *)left_o, (PyLongObject *)right_o);
++                res = _PyCompactLong_Multiply(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+                 if (PyStackRef_IsNull(res)) {
+                     UPDATE_MISS_STATS(BINARY_OP);
+                     assert(_PyOpcode_Deopt[opcode] == (BINARY_OP));
+@@ -1384,7 +1384,7 @@
+                 assert(PyLong_CheckExact(right_o));
+                 assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+                 STAT_INC(BINARY_OP, hit);
+-                res = _PyCompactLong_Subtract((PyLongObject *)left_o, (PyLongObject *)right_o);
++                res = _PyCompactLong_Subtract(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+                 if (PyStackRef_IsNull(res)) {
+                     UPDATE_MISS_STATS(BINARY_OP);
+                     assert(_PyOpcode_Deopt[opcode] == (BINARY_OP));
+@@ -6609,11 +6609,14 @@
+                 long value = r->start;
+                 r->start = value + r->step;
+                 r->len--;
+-                PyObject *res = PyLong_FromLong(value);
+-                if (res == NULL) {
+-                    JUMP_TO_LABEL(error);
++                next = _PyCompactLong_FromSTwoDigits(tstate, value);
++                if (PyStackRef_IsNull(next)) {
++                    PyObject *res = PyLong_FromLong(value);
++                    if (res == NULL) {
++                        JUMP_TO_LABEL(error);
++                    }
++                    next = PyStackRef_FromPyObjectSteal(res);
+                 }
+-                next = PyStackRef_FromPyObjectSteal(res);
+             }
+             stack_pointer[0] = next;
+             stack_pointer += 1;
+diff --git a/Objects/longobject.c b/Objects/longobject.c
+index 37deac3..efd3d04 100644
+--- a/Objects/longobject.c
++++ b/Objects/longobject.c
+@@ -50,14 +50,6 @@ _Py_DECREF_INT(PyLongObject *op)
+     _Py_DECREF_SPECIALIZED((PyObject *)op, _PyLong_ExactDealloc);
+ }
+ 
+-static inline int
+-is_medium_int(stwodigits x)
+-{
+-    /* Take care that we are comparing unsigned values. */
+-    twodigits x_plus_mask = ((twodigits)x) + PyLong_MASK;
+-    return x_plus_mask < ((twodigits)PyLong_MASK) + PyLong_BASE;
+-}
+-
+ static PyObject *
+ get_small_int(sdigit ival)
+ {
+@@ -252,7 +244,7 @@ static PyObject *
+ _PyLong_FromMedium(sdigit x)
+ {
+     assert(!IS_SMALL_INT(x));
+-    assert(is_medium_int(x));
++    assert(_PyLong_IsMediumInt(x));
+ 
+     PyLongObject *v = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints);
+     if (v == NULL) {
+@@ -275,7 +267,7 @@ _PyLong_FromLarge(stwodigits ival)
+ {
+     twodigits abs_ival;
+     int sign;
+-    assert(!is_medium_int(ival));
++    assert(!_PyLong_IsMediumInt(ival));
+ 
+     if (ival < 0) {
+         /* negate: can't write this as abs_ival = -ival since that
+@@ -317,39 +309,12 @@ _PyLong_FromSTwoDigits(stwodigits x)
+         return (PyLongObject*)get_small_int((sdigit)x);
+     }
+     assert(x != 0);
+-    if (is_medium_int(x)) {
++    if (_PyLong_IsMediumInt(x)) {
+         return (PyLongObject*)_PyLong_FromMedium((sdigit)x);
+     }
+     return (PyLongObject*)_PyLong_FromLarge(x);
+ }
+ 
+-/* Create a new medium int object from a medium int.
+- * Do not raise. Return NULL if not medium or can't allocate. */
+-static inline _PyStackRef
+-medium_from_stwodigits(stwodigits x)
+-{
+-    if (IS_SMALL_INT(x)) {
+-        return PyStackRef_FromPyObjectBorrow(get_small_int((sdigit)x));
+-    }
+-    assert(x != 0);
+-    if(!is_medium_int(x)) {
+-        return PyStackRef_NULL;
+-    }
+-    PyLongObject *v = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints);
+-    if (v == NULL) {
+-        v = PyObject_Malloc(sizeof(PyLongObject));
+-        if (v == NULL) {
+-            return PyStackRef_NULL;
+-        }
+-        _PyObject_Init((PyObject*)v, &PyLong_Type);
+-        _PyLong_InitTag(v);
+-    }
+-    digit abs_x = x < 0 ? (digit)(-x) : (digit)x;
+-    _PyLong_SetSignAndDigitCount(v, x<0?-1:1, 1);
+-    v->long_value.ob_digit[0] = abs_x;
+-    return PyStackRef_FromPyObjectStealMortal((PyObject *)v);
+-}
+-
+ 
+ /* If a freshly-allocated int is already shared, it must
+    be a small integer, so negating it must go to PyLong_FromLong */
+@@ -4007,14 +3972,6 @@ long_add(PyLongObject *a, PyLongObject *b)
+     return z;
+ }
+ 
+-_PyStackRef
+-_PyCompactLong_Add(PyLongObject *a, PyLongObject *b)
+-{
+-    assert(_PyLong_BothAreCompact(a, b));
+-    stwodigits v = medium_value(a) + medium_value(b);
+-    return medium_from_stwodigits(v);
+-}
+-
+ static PyObject *
+ long_add_method(PyObject *a, PyObject *b)
+ {
+@@ -4052,14 +4009,6 @@ long_sub(PyLongObject *a, PyLongObject *b)
+     return z;
+ }
+ 
+-_PyStackRef
+-_PyCompactLong_Subtract(PyLongObject *a, PyLongObject *b)
+-{
+-    assert(_PyLong_BothAreCompact(a, b));
+-    stwodigits v = medium_value(a) - medium_value(b);
+-    return medium_from_stwodigits(v);
+-}
+-
+ static PyObject *
+ long_sub_method(PyObject *a, PyObject *b)
+ {
+@@ -4505,16 +4454,6 @@ long_mul(PyLongObject *a, PyLongObject *b)
+     return z;
+ }
+ 
+-/* This function returns NULL if the result is not compact,
+- * or if it fails to allocate, but never raises */
+-_PyStackRef
+-_PyCompactLong_Multiply(PyLongObject *a, PyLongObject *b)
+-{
+-    assert(_PyLong_BothAreCompact(a, b));
+-    stwodigits v = medium_value(a) * medium_value(b);
+-    return medium_from_stwodigits(v);
+-}
+-
+ static PyObject *
+ long_mul_method(PyObject *a, PyObject *b)
+ {
+diff --git a/Python/bytecodes.c b/Python/bytecodes.c
+index d3d8405..fa4334d 100644
+--- a/Python/bytecodes.c
++++ b/Python/bytecodes.c
+@@ -669,7 +669,7 @@ dummy_func(
+             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+ 
+             STAT_INC(BINARY_OP, hit);
+-            res = _PyCompactLong_Multiply((PyLongObject *)left_o, (PyLongObject *)right_o);
++            res = _PyCompactLong_Multiply(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+             EXIT_IF(PyStackRef_IsNull(res));
+             l = left;
+             r = right;
+@@ -684,7 +684,7 @@ dummy_func(
+             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+ 
+             STAT_INC(BINARY_OP, hit);
+-            res = _PyCompactLong_Add((PyLongObject *)left_o, (PyLongObject *)right_o);
++            res = _PyCompactLong_Add(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+             EXIT_IF(PyStackRef_IsNull(res));
+             l = left;
+             r = right;
+@@ -699,7 +699,7 @@ dummy_func(
+             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+ 
+             STAT_INC(BINARY_OP, hit);
+-            res = _PyCompactLong_Subtract((PyLongObject *)left_o, (PyLongObject *)right_o);
++            res = _PyCompactLong_Subtract(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+             EXIT_IF(PyStackRef_IsNull(res));
+             l = left;
+             r = right;
+@@ -4079,9 +4079,12 @@ dummy_func(
+             long value = r->start;
+             r->start = value + r->step;
+             r->len--;
+-            PyObject *res = PyLong_FromLong(value);
+-            ERROR_IF(res == NULL);
+-            next = PyStackRef_FromPyObjectSteal(res);
++            next = _PyCompactLong_FromSTwoDigits(tstate, value);
++            if (PyStackRef_IsNull(next)) {
++                PyObject *res = PyLong_FromLong(value);
++                ERROR_IF(res == NULL);
++                next = PyStackRef_FromPyObjectSteal(res);
++            }
+         }
+ 
+         macro(FOR_ITER_RANGE) =
+diff --git a/Python/ceval_macros.h b/Python/ceval_macros.h
+index 27c9a8d..d6af2dd 100644
+--- a/Python/ceval_macros.h
++++ b/Python/ceval_macros.h
+@@ -679,7 +679,7 @@ gen_try_set_executing(PyGenObject *gen)
+         }                                                                \
+     } while (0);                                                         \
+     if (PyStackRef_IsNull(_int_inplace_res)) {                           \
+-        _int_inplace_res = FUNC(                                         \
++        _int_inplace_res = FUNC(tstate,                                  \
+             (PyLongObject *)PyStackRef_AsPyObjectBorrow(left),           \
+             (PyLongObject *)PyStackRef_AsPyObjectBorrow(right));         \
+     }
+diff --git a/Python/executor_cases.c.h b/Python/executor_cases.c.h
+index 613fb9d..394b52d 100644
+--- a/Python/executor_cases.c.h
++++ b/Python/executor_cases.c.h
+@@ -4292,7 +4292,7 @@
+             assert(PyLong_CheckExact(right_o));
+             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+             STAT_INC(BINARY_OP, hit);
+-            res = _PyCompactLong_Multiply((PyLongObject *)left_o, (PyLongObject *)right_o);
++            res = _PyCompactLong_Multiply(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+             if (PyStackRef_IsNull(res)) {
+                 UOP_STAT_INC(uopcode, miss);
+                 SET_CURRENT_CACHED_VALUES(0);
+@@ -4327,7 +4327,7 @@
+             assert(PyLong_CheckExact(right_o));
+             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+             STAT_INC(BINARY_OP, hit);
+-            res = _PyCompactLong_Multiply((PyLongObject *)left_o, (PyLongObject *)right_o);
++            res = _PyCompactLong_Multiply(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+             if (PyStackRef_IsNull(res)) {
+                 UOP_STAT_INC(uopcode, miss);
+                 _tos_cache0 = right;
+@@ -4364,7 +4364,7 @@
+             assert(PyLong_CheckExact(right_o));
+             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+             STAT_INC(BINARY_OP, hit);
+-            res = _PyCompactLong_Multiply((PyLongObject *)left_o, (PyLongObject *)right_o);
++            res = _PyCompactLong_Multiply(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+             if (PyStackRef_IsNull(res)) {
+                 UOP_STAT_INC(uopcode, miss);
+                 _tos_cache1 = right;
+@@ -4398,7 +4398,7 @@
+             assert(PyLong_CheckExact(right_o));
+             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+             STAT_INC(BINARY_OP, hit);
+-            res = _PyCompactLong_Add((PyLongObject *)left_o, (PyLongObject *)right_o);
++            res = _PyCompactLong_Add(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+             if (PyStackRef_IsNull(res)) {
+                 UOP_STAT_INC(uopcode, miss);
+                 SET_CURRENT_CACHED_VALUES(0);
+@@ -4433,7 +4433,7 @@
+             assert(PyLong_CheckExact(right_o));
+             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+             STAT_INC(BINARY_OP, hit);
+-            res = _PyCompactLong_Add((PyLongObject *)left_o, (PyLongObject *)right_o);
++            res = _PyCompactLong_Add(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+             if (PyStackRef_IsNull(res)) {
+                 UOP_STAT_INC(uopcode, miss);
+                 _tos_cache0 = right;
+@@ -4470,7 +4470,7 @@
+             assert(PyLong_CheckExact(right_o));
+             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+             STAT_INC(BINARY_OP, hit);
+-            res = _PyCompactLong_Add((PyLongObject *)left_o, (PyLongObject *)right_o);
++            res = _PyCompactLong_Add(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+             if (PyStackRef_IsNull(res)) {
+                 UOP_STAT_INC(uopcode, miss);
+                 _tos_cache1 = right;
+@@ -4504,7 +4504,7 @@
+             assert(PyLong_CheckExact(right_o));
+             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+             STAT_INC(BINARY_OP, hit);
+-            res = _PyCompactLong_Subtract((PyLongObject *)left_o, (PyLongObject *)right_o);
++            res = _PyCompactLong_Subtract(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+             if (PyStackRef_IsNull(res)) {
+                 UOP_STAT_INC(uopcode, miss);
+                 SET_CURRENT_CACHED_VALUES(0);
+@@ -4539,7 +4539,7 @@
+             assert(PyLong_CheckExact(right_o));
+             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+             STAT_INC(BINARY_OP, hit);
+-            res = _PyCompactLong_Subtract((PyLongObject *)left_o, (PyLongObject *)right_o);
++            res = _PyCompactLong_Subtract(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+             if (PyStackRef_IsNull(res)) {
+                 UOP_STAT_INC(uopcode, miss);
+                 _tos_cache0 = right;
+@@ -4576,7 +4576,7 @@
+             assert(PyLong_CheckExact(right_o));
+             assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+             STAT_INC(BINARY_OP, hit);
+-            res = _PyCompactLong_Subtract((PyLongObject *)left_o, (PyLongObject *)right_o);
++            res = _PyCompactLong_Subtract(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+             if (PyStackRef_IsNull(res)) {
+                 UOP_STAT_INC(uopcode, miss);
+                 _tos_cache1 = right;
+@@ -16098,12 +16098,15 @@
+             long value = r->start;
+             r->start = value + r->step;
+             r->len--;
+-            PyObject *res = PyLong_FromLong(value);
+-            if (res == NULL) {
+-                SET_CURRENT_CACHED_VALUES(0);
+-                JUMP_TO_ERROR();
++            next = _PyCompactLong_FromSTwoDigits(tstate, value);
++            if (PyStackRef_IsNull(next)) {
++                PyObject *res = PyLong_FromLong(value);
++                if (res == NULL) {
++                    SET_CURRENT_CACHED_VALUES(0);
++                    JUMP_TO_ERROR();
++                }
++                next = PyStackRef_FromPyObjectSteal(res);
+             }
+-            next = PyStackRef_FromPyObjectSteal(res);
+             _tos_cache2 = next;
+             _tos_cache1 = stack_pointer[-1];
+             _tos_cache0 = iter;
+@@ -16130,15 +16133,19 @@
+             long value = r->start;
+             r->start = value + r->step;
+             r->len--;
+-            PyObject *res = PyLong_FromLong(value);
+-            if (res == NULL) {
+-                stack_pointer[0] = _stack_item_0;
+-                stack_pointer += 1;
+-                ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
+-                SET_CURRENT_CACHED_VALUES(0);
+-                JUMP_TO_ERROR();
++            next = _PyCompactLong_FromSTwoDigits(tstate, value);
++            if (PyStackRef_IsNull(next)) {
++                PyObject *res = PyLong_FromLong(value);
++                if (res == NULL) {
++                    stack_pointer[0] = _stack_item_0;
++                    stack_pointer[1] = next;
++                    stack_pointer += 2;
++                    ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
++                    SET_CURRENT_CACHED_VALUES(0);
++                    JUMP_TO_ERROR();
++                }
++                next = PyStackRef_FromPyObjectSteal(res);
+             }
+-            next = PyStackRef_FromPyObjectSteal(res);
+             _tos_cache2 = next;
+             _tos_cache1 = _stack_item_0;
+             _tos_cache0 = iter;
+@@ -16166,16 +16173,20 @@
+             long value = r->start;
+             r->start = value + r->step;
+             r->len--;
+-            PyObject *res = PyLong_FromLong(value);
+-            if (res == NULL) {
+-                stack_pointer[0] = iter;
+-                stack_pointer[1] = _stack_item_1;
+-                stack_pointer += 2;
+-                ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
+-                SET_CURRENT_CACHED_VALUES(0);
+-                JUMP_TO_ERROR();
++            next = _PyCompactLong_FromSTwoDigits(tstate, value);
++            if (PyStackRef_IsNull(next)) {
++                PyObject *res = PyLong_FromLong(value);
++                if (res == NULL) {
++                    stack_pointer[0] = iter;
++                    stack_pointer[1] = _stack_item_1;
++                    stack_pointer[2] = next;
++                    stack_pointer += 3;
++                    ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
++                    SET_CURRENT_CACHED_VALUES(0);
++                    JUMP_TO_ERROR();
++                }
++                next = PyStackRef_FromPyObjectSteal(res);
+             }
+-            next = PyStackRef_FromPyObjectSteal(res);
+             _tos_cache2 = next;
+             _tos_cache1 = _stack_item_1;
+             _tos_cache0 = iter;
+diff --git a/Python/generated_cases.c.h b/Python/generated_cases.c.h
+index 0441af8..91e93e1 100644
+--- a/Python/generated_cases.c.h
++++ b/Python/generated_cases.c.h
+@@ -218,7 +218,7 @@
+                 assert(PyLong_CheckExact(right_o));
+                 assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+                 STAT_INC(BINARY_OP, hit);
+-                res = _PyCompactLong_Add((PyLongObject *)left_o, (PyLongObject *)right_o);
++                res = _PyCompactLong_Add(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+                 if (PyStackRef_IsNull(res)) {
+                     UPDATE_MISS_STATS(BINARY_OP);
+                     assert(_PyOpcode_Deopt[opcode] == (BINARY_OP));
+@@ -612,7 +612,7 @@
+                 assert(PyLong_CheckExact(right_o));
+                 assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+                 STAT_INC(BINARY_OP, hit);
+-                res = _PyCompactLong_Multiply((PyLongObject *)left_o, (PyLongObject *)right_o);
++                res = _PyCompactLong_Multiply(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+                 if (PyStackRef_IsNull(res)) {
+                     UPDATE_MISS_STATS(BINARY_OP);
+                     assert(_PyOpcode_Deopt[opcode] == (BINARY_OP));
+@@ -1384,7 +1384,7 @@
+                 assert(PyLong_CheckExact(right_o));
+                 assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
+                 STAT_INC(BINARY_OP, hit);
+-                res = _PyCompactLong_Subtract((PyLongObject *)left_o, (PyLongObject *)right_o);
++                res = _PyCompactLong_Subtract(tstate, (PyLongObject *)left_o, (PyLongObject *)right_o);
+                 if (PyStackRef_IsNull(res)) {
+                     UPDATE_MISS_STATS(BINARY_OP);
+                     assert(_PyOpcode_Deopt[opcode] == (BINARY_OP));
+@@ -6609,11 +6609,14 @@
+                 long value = r->start;
+                 r->start = value + r->step;
+                 r->len--;
+-                PyObject *res = PyLong_FromLong(value);
+-                if (res == NULL) {
+-                    JUMP_TO_LABEL(error);
++                next = _PyCompactLong_FromSTwoDigits(tstate, value);
++                if (PyStackRef_IsNull(next)) {
++                    PyObject *res = PyLong_FromLong(value);
++                    if (res == NULL) {
++                        JUMP_TO_LABEL(error);
++                    }
++                    next = PyStackRef_FromPyObjectSteal(res);
+                 }
+-                next = PyStackRef_FromPyObjectSteal(res);
+             }
+             stack_pointer[0] = next;
+             stack_pointer += 1;
+diff --git a/Tools/cases_generator/analyzer.py b/Tools/cases_generator/analyzer.py
+index 0533055..b7e65d3 100644
+--- a/Tools/cases_generator/analyzer.py
++++ b/Tools/cases_generator/analyzer.py
+@@ -615,6 +615,7 @@ def has_error_without_pop(op: parser.CodeDef) -> bool:
+     "_PyLong_IsZero",
+     "_PyLong_BothAreCompact",
+     "_PyCompactLong_Add",
++    "_PyCompactLong_FromSTwoDigits",
+     "_PyCompactLong_Multiply",
+     "_PyCompactLong_Subtract",
+     "_PyManagedDictPointer_IsValues",
