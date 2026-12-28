@@ -5,21 +5,62 @@ Measured improvements
 
 All builds use PGO.
 
-NFC normalization of Latin-1 strings
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+NFC normalization
+^^^^^^^^^^^^^^^^^
 
-Branch: `nfc-latin1-fast-path`_
+Branch: `nfc-latin1-fast-path`_, upstream pull request `164749`_
 
-``unicodedata.normalize("NFC", s)`` now returns early for any Latin-1 string,
-because NFC never changes one. GCC 13 on x86-64 Linux:
+``unicodedata.normalize("NFC", s)`` returns early for any Latin-1 string,
+because NFC never changes one. Three other options were compared with it:
 
-============  =======  =======  ===========
-Length        Before   After    Speedup
-============  =======  =======  ===========
-5             32 ns    27 ns    1.2x faster
-40            74 ns    28 ns    2.7x faster
-1,000         959 ns   26 ns    36x faster
-============  =======  =======  ===========
+- **Skip lookups:** a suggestion from the review, `eendebakpt's branch`_. The
+  loop skips the database lookup for characters that cannot matter, such as
+  those below U+0300 for NFC.
+- **Both:** the early return and the skipped lookups.
+- **Both, split:** the same, with a separate loop for each string width (1, 2
+  or 4 bytes per character). Branch: `claude/project-thread-v78lgg`_.
+
+Speedups relative to upstream ``main`` (``9c9af0b``) for 1,000 characters,
+unless noted. Values below 1x are slower. Apple M4 Pro with Clang 21:
+
+==============================  ============  ============  =====
+Text                            Early return  Skip lookups  Both
+==============================  ============  ============  =====
+NFC, Latin-1, 5 characters      1.3x          1.1x          1.3x
+NFC, Latin-1, 40 characters     3.2x          1.2x          3.2x
+NFC, Latin-1                    54x           1.3x          55x
+NFC, Polish                     0.97x         1.4x          1.4x
+NFC, English with curly quotes  0.96x         1.2x          1.2x
+NFC, Cyrillic                   0.95x         0.66x         0.68x
+NFC, Chinese                    0.95x         0.73x         0.74x
+NFKC, Latin-1                   0.64x         0.61x         0.62x
+NFKC, Cyrillic                  0.58x         0.39x         0.39x
+==============================  ============  ============  =====
+
+x86-64 Linux (Xeon), GCC 13 / Clang 18:
+
+==============================  =============  =============  =============  =============
+Text                            Early return   Skip lookups   Both           Both, split
+==============================  =============  =============  =============  =============
+NFC, Latin-1, 5 characters      1.2x / 1.2x    1.0x / 1.1x    1.2x / 1.2x    1.2x / 1.2x
+NFC, Latin-1, 40 characters     3.1x / 2.6x    1.2x / 1.3x    3.1x / 2.6x    3.1x / 2.6x
+NFC, Latin-1                    39x / 31x      1.8x / 1.9x    40x / 31x      40x / 31x
+NFC, Polish                     1.0x / 0.99x   1.9x / 1.4x    1.9x / 1.4x    2.8x / 2.5x
+NFC, English with curly quotes  1.0x / 0.99x   0.87x / 1.2x   0.93x / 1.2x   2.4x / 1.3x
+NFC, Cyrillic                   1.0x / 1.0x    0.88x / 0.51x  0.88x / 0.55x  1.3x / 1.0x
+NFC, Chinese                    1.0x / 1.0x    0.89x / 0.64x  0.89x / 0.64x  1.3x / 0.89x
+NFKC, Latin-1                   1.0x / 1.0x    0.80x / 0.86x  0.81x / 0.80x  1.9x / 1.7x
+NFKC, Cyrillic                  1.0x / 1.0x    1.1x / 0.51x   1.1x / 0.55x   1.3x / 1.0x
+==============================  =============  =============  =============  =============
+
+On the M4, all three options make NFKC slower. In ``main``, Clang gives NFKC a
+separate loop for each string width, and it stops doing so with any of these
+changes. Splitting the loop in the source should avoid this, but that option is
+not measured on the M4 yet.
+
+The M4 ran on battery with other programs open, so differences below 8% are
+noise there. The Clang builds on x86-64 cover only the ``unicodedata`` module,
+without PGO, which has no training data for this module anyway.
 
 Hex decoding
 ^^^^^^^^^^^^
@@ -295,6 +336,9 @@ text, the other copyright holders and the history of the software.
 
 
 .. _nfc-latin1-fast-path: https://github.com/artemisart/cpython/tree/nfc-latin1-fast-path
+.. _164749: https://github.com/python/cpython/pull/164749
+.. _eendebakpt's branch: https://github.com/eendebakpt/cpython/tree/unicodedata-quickcheck-skip-lookup
+.. _claude/project-thread-v78lgg: https://github.com/artemisart/cpython/tree/claude/project-thread-v78lgg
 .. _int-mul-blocks: https://github.com/artemisart/cpython/tree/int-mul-blocks
 .. _claude/project-thread-67bs20: https://github.com/artemisart/cpython/tree/claude/project-thread-67bs20
 .. _vec/all: https://github.com/artemisart/cpython/tree/vec/all
