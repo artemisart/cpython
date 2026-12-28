@@ -315,6 +315,34 @@ Operation       1 digit         2 digits        4 digits        100 digits
   1-digit ints ran at about 0.65x. Its last two commits fix both: with MSVC
   these operators skip the inline code, so they gain nothing there.
 
+**Small results created inline**, branch `int-inline-results`_. This is one part
+of the small-int branch, prepared for upstream on its own. It is measured
+against upstream ``9c9af0b``. Cached ints are those up to 1,024:
+
+==========================  =========  ==========  =========  ===========
+Operation                   x86-64,    x86-64,     x86-64,    ARM Linux,
+\                           GCC 13     Clang 18    MSVC       GCC 13
+==========================  =========  ==========  =========  ===========
+``x + y``, cached ints      1.21x      1.02x       1.11x      1.27x
+``x - y``, cached ints      1.24x      1.07x       1.06x      1.26x
+``x * y``, cached ints      1.11x      1.01x       1.12x      1.17x
+``x + y``, 30 bits          1.07x      0.96x       1.12x      1.17x
+``range()`` loop, cached    1.04x      1.04x       1.04x      1.28x
+``range()`` loop, 30 bits   1.19x      1.01x       1.00x      1.36x
+Recursive Fibonacci         1.07x      1.02x       1.03x      1.08x
+Collatz sequence            1.07x      1.01x       1.07x      1.05x
+==========================  =========  ==========  =========  ===========
+
+- On a second x86-64 machine, 12 small benchmarks are 1.11x faster on average
+  with GCC, and 1.01x slower with Clang. So the change brings nothing with
+  Clang on x86-64.
+- Slower: with GCC on x86-64, ``sum()`` of small ints runs at 0.75x to 0.90x on
+  both machines. The change does not touch that code, and the cause is unknown.
+- Also slower, but maybe only noise between PGO builds: ``from_bytes()`` from
+  100 digits at 0.75x and ``x < y`` and ``x ^ y`` on 1-digit ints at about
+  0.92x with GCC, and ``x == y`` from 100 digits at 0.62x to 0.70x with MSVC.
+- Not measured on the M4 yet.
+
 **Compared with upstream issue** `157742`_. Its three open pull requests
 (`157744`_, `157751`_ and `164656`_) mainly speed up other operations. Speedups
 at 1,000 digits, unless noted, measured before the squaring fix:
@@ -385,6 +413,7 @@ text, the other copyright holders and the history of the software.
 .. _eendebakpt's branch: https://github.com/eendebakpt/cpython/tree/unicodedata-quickcheck-skip-lookup
 .. _claude/project-thread-v78lgg: https://github.com/artemisart/cpython/tree/claude/project-thread-v78lgg
 .. _int-mul-blocks: https://github.com/artemisart/cpython/tree/int-mul-blocks
+.. _int-inline-results: https://github.com/artemisart/cpython/tree/int-inline-results
 .. _claude/project-thread-67bs20: https://github.com/artemisart/cpython/tree/claude/project-thread-67bs20
 .. _vec/all: https://github.com/artemisart/cpython/tree/vec/all
 .. _inline-long-from-long-for-iter-range: https://github.com/artemisart/cpython/tree/inline-long-from-long-for-iter-range
