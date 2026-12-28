@@ -2033,6 +2033,23 @@ PySequence_Tuple(PyObject *v)
     if (PyList_CheckExact(v))
         return PyList_AsTuple(v);
 
+    /* list.extend() copies the items of these types without an iterator:
+       build a list, then move its items to a tuple. */
+    if (PyAnySet_CheckExact(v)
+        || PyAnyDict_CheckExact(v)
+        || Py_IS_TYPE(v, &PyDictKeys_Type)
+        || Py_IS_TYPE(v, &PyDictValues_Type)
+        || Py_IS_TYPE(v, &PyDictItems_Type))
+    {
+        PyObject *items = PySequence_List(v);
+        if (items == NULL) {
+            return NULL;
+        }
+        PyObject *res = _PyList_AsTupleAndClear((PyListObject *)items);
+        Py_DECREF(items);
+        return res;
+    }
+
     /* Get iterator. */
     it = PyObject_GetIter(v);
     if (it == NULL)

@@ -38,6 +38,26 @@ class TupleTest(seq_tests.CommonTest):
         self.assertEqual(tuple(x for x in range(10) if x % 2),
                          (1, 3, 5, 7, 9))
 
+    def test_from_sets_and_dicts(self):
+        for n in 0, 1, 3, 8, 9, 100:
+            d = {i: str(i) for i in range(n)}
+            for x in (d, frozendict(d), d.keys(), d.values(), d.items(),
+                      set(d), frozenset(d)):
+                with self.subTest(n=n, type=type(x)):
+                    t = tuple(x)
+                    self.assertIs(type(t), tuple)
+                    self.assertEqual(t, tuple(iter(x)))
+
+        # Subclasses can override __iter__()
+        class S(set):
+            def __iter__(self):
+                return iter('abc')
+        class D(dict):
+            def __iter__(self):
+                return iter('abc')
+        self.assertEqual(tuple(S([1, 2])), ('a', 'b', 'c'))
+        self.assertEqual(tuple(D({1: 2})), ('a', 'b', 'c'))
+
     def test_too_many_args(self):
         with self.assertRaises(TypeError):
             tuple([1, 2], 3)
