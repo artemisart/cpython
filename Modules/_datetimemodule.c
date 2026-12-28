@@ -2173,10 +2173,33 @@ checked_divmod(PyObject *a, PyObject *b)
 }
 
 /* Convert a number of us (as a Python int) to a timedelta.
+ * Split it in C if it fits in int64_t, and fall back to Python int
+ * arithmetic otherwise.
  */
 static PyObject *
 microseconds_to_delta_ex(PyObject *pyus, PyTypeObject *type)
 {
+    if (PyLong_CheckExact(pyus)) {
+        int overflow;
+        int64_t total_us = PyLong_AsLongLongAndOverflow(pyus, &overflow);
+        if (!overflow) {
+            /* Floor division: seconds and microseconds are never negative. */
+            int64_t seconds = total_us / 1000000;
+            int microseconds = (int)(total_us % 1000000);
+            if (microseconds < 0) {
+                microseconds += 1000000;
+                seconds--;
+            }
+            int days = (int)(seconds / (24 * 3600));
+            int day_seconds = (int)(seconds % (24 * 3600));
+            if (day_seconds < 0) {
+                day_seconds += 24 * 3600;
+                days--;
+            }
+            return new_delta_ex(days, day_seconds, microseconds, 0, type);
+        }
+    }
+
     int us;
     int s;
     int d;

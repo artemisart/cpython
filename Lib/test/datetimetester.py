@@ -719,6 +719,10 @@ class TestTimeDelta(HarmlessMixedComparison, unittest.TestCase):
             with self.subTest(value=value):
                 td = timedelta(microseconds=value)
                 self.assertEqual(td // timedelta.resolution, value)
+                seconds, us = divmod(value, 1_000_000)
+                days, seconds = divmod(seconds, 86_400)
+                self.assertEqual((td.days, td.seconds, td.microseconds),
+                                 (days, seconds, us))
 
     def test_carries(self):
         t1 = timedelta(days=100,
