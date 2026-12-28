@@ -934,7 +934,7 @@ typedef enum {YES = 0, MAYBE = 1, NO = 2} QuickcheckResult;
  * the string for each character. */
 static inline Py_ALWAYS_INLINE QuickcheckResult
 quickcheck_loop(int kind, const void *data, Py_ssize_t len,
-                int quickcheck_shift, bool yes_only, Py_UCS4 first_relevant)
+                int quickcheck_shift, bool yes_only)
 {
     unsigned char prev_combining = 0;
     QuickcheckResult result = YES; /* certainly normalized, unless we find something */
@@ -942,10 +942,6 @@ quickcheck_loop(int kind, const void *data, Py_ssize_t len,
 
     while (i < len) {
         Py_UCS4 ch = PyUnicode_READ(kind, data, i++);
-        if (ch < first_relevant) {
-            prev_combining = 0;
-            continue;
-        }
         const _PyUnicode_DatabaseRecord *record = _getrecord_ex(ch);
 
         unsigned char combining = record->combining;
@@ -1009,23 +1005,16 @@ is_normalized_quickcheck(PyObject *self, PyObject *input, bool nfc, bool k,
     kind = PyUnicode_KIND(input);
     data = PyUnicode_DATA(input);
     len = PyUnicode_GET_LENGTH(input);
-    /* Below this code point every character has canonical combining class 0
-       and quick-check value YES for the requested form, so the database
-       lookup can be skipped: U+0300 is the first combining mark, U+00C0 the
-       first character with a canonical decomposition and U+00A0 the first
-       with a compatibility decomposition. */
-    Py_UCS4 first_relevant = k ? 0xA0 : (nfc ? 0x300 : 0xC0);
-
     switch (kind) {
     case PyUnicode_1BYTE_KIND:
         return quickcheck_loop(PyUnicode_1BYTE_KIND, data, len,
-                               quickcheck_shift, yes_only, first_relevant);
+                               quickcheck_shift, yes_only);
     case PyUnicode_2BYTE_KIND:
         return quickcheck_loop(PyUnicode_2BYTE_KIND, data, len,
-                               quickcheck_shift, yes_only, first_relevant);
+                               quickcheck_shift, yes_only);
     default:
         return quickcheck_loop(PyUnicode_4BYTE_KIND, data, len,
-                               quickcheck_shift, yes_only, first_relevant);
+                               quickcheck_shift, yes_only);
     }
 }
 
