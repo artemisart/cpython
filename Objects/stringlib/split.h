@@ -326,6 +326,53 @@ STRINGLIB(rsplit)(PyObject* str_obj,
     return NULL;
 }
 
+/* Return the index of the first line break at or after i, or str_len. */
+Py_LOCAL_INLINE(Py_ssize_t)
+STRINGLIB(find_linebreak)(const STRINGLIB_CHAR* str, Py_ssize_t i,
+                          Py_ssize_t str_len)
+{
+#if STRINGLIB_SIZEOF_CHAR < 4
+    /* Skip 8 bytes at a time if they contain no character that may be a line
+       break.  HAS_ZERO(x) is true if a character of x is 0.  It and the
+       comparison with 0x20 have no false positive for the whole word. */
+    const Py_ssize_t step = 8 / STRINGLIB_SIZEOF_CHAR;
+#  if STRINGLIB_SIZEOF_CHAR == 1
+    const uint64_t ones = 0x0101010101010101ULL;
+#  else
+    const uint64_t ones = 0x0001000100010001ULL;
+#  endif
+    const uint64_t high = ones << (8 * STRINGLIB_SIZEOF_CHAR - 1);
+#  define HAS_ZERO(x) (((x) - ones) & ~(x) & high)
+    while (str_len - i >= step) {
+        uint64_t w, found;
+        memcpy(&w, str + i, sizeof(w));
+#  if STRINGLIB_IS_UNICODE
+        /* All line breaks below 0x80 are control characters. */
+        found = ((w - 0x20 * ones) & ~w & high) | HAS_ZERO(w ^ 0x85 * ones);
+#    if STRINGLIB_SIZEOF_CHAR > 1
+        /* U+2028 and U+2029 */
+        found |= HAS_ZERO((w | ones) ^ 0x2029 * ones);
+#    endif
+#  else
+        found = HAS_ZERO(w ^ '\n' * ones) | HAS_ZERO(w ^ '\r' * ones);
+#  endif
+        if (!found) {
+            i += step;
+            continue;
+        }
+        for (Py_ssize_t end = i + step; i < end; i++) {
+            if (STRINGLIB_ISLINEBREAK(str[i])) {
+                return i;
+            }
+        }
+    }
+#  undef HAS_ZERO
+#endif
+    while (i < str_len && !STRINGLIB_ISLINEBREAK(str[i]))
+        i++;
+    return i;
+}
+
 Py_LOCAL_INLINE(PyObject *)
 STRINGLIB(splitlines)(PyObject* str_obj,
                      const STRINGLIB_CHAR* str, Py_ssize_t str_len,
@@ -351,8 +398,7 @@ STRINGLIB(splitlines)(PyObject* str_obj,
         Py_ssize_t eol;
 
         /* Find a line and append it */
-        while (i < str_len && !STRINGLIB_ISLINEBREAK(str[i]))
-            i++;
+        i = STRINGLIB(find_linebreak)(str, i, str_len);
 
         /* Skip the line break reading CRLF as one line break */
         eol = i;
