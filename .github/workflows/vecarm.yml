@@ -14,7 +14,7 @@ jobs:
         with: {persist-credentials: false, fetch-depth: 0, filter: 'blob:none'}
       - run: |
           sudo apt-get update -q; sudo apt-get install -qy gcc-14 zlib1g-dev libbz2-dev liblzma-dev libffi-dev libssl-dev libsqlite3-dev uuid-dev libzstd-dev > /dev/null
-          git worktree add -q /tmp/main 2d27d356d8; git worktree add -q /tmp/all 8e8e8e7d10
+          git worktree add -q /tmp/main 2d27d356d8; git worktree add -q /tmp/all a77aff1c94add2c1ccfb3de03c979d3fae570f84
           build() {
             cd /tmp/$1
             X="-g -O2 -Werror=implicit-function-declaration -ffile-prefix-map=/tmp/$1=. -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -mbranch-protection=standard -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer"
