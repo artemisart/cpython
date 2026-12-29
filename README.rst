@@ -143,6 +143,89 @@ Some operations are still slower than upstream. At 1,000 items,
 GCC, some UTF-16 and UTF-32 encoding at 0.7x to 0.9x with both, and
 ``splitlines()`` on strings with characters above U+FFFF at 0.4x with GCC.
 
+Vectorized loops as six pull requests
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Branch: `claude/project-thread-mabujr`_, on upstream ``main`` (``2d27d35``)
+
+The string, bytes and int parts of the branch above, split into six pull
+request candidates. Each one was built alone (2 on top of 1), with the
+compilers and options of common Python distributions:
+
+- **uv:** Clang 23, PGO, full LTO, BOLT and tail calls, on x86-64 Linux.
+- **Docker:** GCC 14 with PGO, LTO and the flags of the ``python`` images, on
+  x86-64 Linux and ARM Linux. The ARM results, and those of 2 and 3 on
+  x86-64, are for one build of all six changes.
+
+Sizes are in characters, bytes or 30-bit digits. Ranges cover the operations
+of each change, and values below 1x are slower:
+
+==============================================  ======  ===============  ===============  ===============
+Change                                          Size    uv, x86-64       Docker, x86-64   Docker, ARM
+==============================================  ======  ===============  ===============  ===============
+1. ASCII ``str`` checks, ``swapcase()``         8       1.2x to 1.8x     1.2x to 3.6x     -
+\                                               30      1.4x to 2.8x     1.2x to 7.5x     -
+\                                               100     1.5x to 4.1x     0.93x to 12x     -
+\                                               1,000   1.3x to 3.9x     0.77x to 13x     -
+1 and 2: ASCII ``str`` checks, ``swapcase()``   8       1.2x to 1.8x     1.3x to 4.0x     1.3x to 3.7x
+\                                               30      1.3x to 2.9x     1.7x to 9.1x     1.6x to 9.2x
+\                                               100     4.2x to 7.7x     4.6x to 28x      3.5x to 26x
+\                                               1,000   9.5x to 22x      15x to 106x      10x to 84x
+2. ``bytes`` checks, ``swapcase()``             8       0.95x to 1.1x    1.0x to 1.3x     0.98x to 1.2x
+\                                               30      0.82x to 1.2x    1.0x to 2.0x     0.93x to 1.4x
+\                                               100     2.2x to 3.6x     2.2x to 5.0x     1.5x to 2.9x
+\                                               1,000   4.9x to 9.0x     4.0x to 19x      2.5x to 8.5x
+3. ``repr()``, nothing to escape                8       0.99x to 1.2x    1.1x to 1.2x     1.0x to 1.2x
+\                                               30      1.3x to 1.9x     1.5x to 2.0x     1.2x to 1.6x
+\                                               100     2.3x to 4.4x     2.5x to 4.7x     1.9x to 3.2x
+\                                               1,000   6.7x to 12x      7.4x to 15x      4.9x to 9.3x
+3. ``repr()``, one newline per 20               8       1.1x to 1.2x     1.1x to 1.3x     1.0x to 1.2x
+\                                               30      1.1x             1.3x to 1.4x     0.97x to 0.98x
+\                                               100     1.2x             1.4x to 1.6x     1.1x to 1.2x
+\                                               1,000   1.5x to 1.6x     1.6x to 1.8x     1.4x
+4. ``int.from_bytes()``                         8       1.0x             1.0x to 1.1x     0.98x
+\                                               30      1.2x             1.2x to 1.3x     1.1x
+\                                               100     1.6x to 1.7x     1.5x to 1.6x     1.3x
+\                                               1,000   4.4x to 4.6x     3.3x to 3.8x     2.7x
+4. ``int.to_bytes()``                           8       0.96x            0.96x to 0.97x   0.96x to 0.97x
+\                                               30      1.1x             0.96x to 0.99x   1.0x
+\                                               100     1.8x             1.0x to 1.2x     1.2x
+\                                               1,000   5.0x to 5.2x     1.5x to 1.8x     1.7x to 1.8x
+5. ``splitlines()``, one long line              8       1.0x to 1.1x     1.0x to 1.1x     0.99x to 1.2x
+\                                               30      1.2x to 1.3x     1.0x to 1.2x     1.1x to 1.2x
+\                                               100     1.8x to 2.1x     1.4x to 1.6x     1.3x to 1.5x
+\                                               1,000   3.7x to 5.0x     3.1x to 3.2x     1.9x to 3.2x
+5. ``splitlines()``, 20 per line                8       1.1x             0.97x to 1.1x    0.99x to 1.2x
+\                                               30      1.0x to 1.2x     1.0x to 1.1x     1.0x to 1.1x
+\                                               100     1.1x to 1.4x     1.1x to 1.2x     1.1x
+\                                               1,000   1.2x to 1.6x     1.2x             1.1x
+5. ``splitlines()``, emoji                      8       0.95x to 0.97x   0.86x to 0.88x   0.99x to 1.0x
+\                                               30      0.93x to 0.94x   0.78x to 0.84x   0.95x to 0.98x
+\                                               100     0.89x to 1.7x    0.61x to 0.64x   0.73x to 0.76x
+\                                               1,000   0.90x to 2.7x    0.48x to 0.54x   0.62x to 0.64x
+6. Int ``+`` and ``-``                          8       0.97x to 1.0x    0.97x to 0.99x   0.95x to 0.99x
+\                                               30      0.90x to 1.0x    0.96x to 0.99x   0.96x to 0.99x
+\                                               100     1.8x to 2.3x     1.4x to 1.8x     1.2x to 1.3x
+\                                               1,000   4.0x to 5.2x     2.6x to 4.9x     1.6x to 2.5x
+==============================================  ======  ===============  ===============  ===============
+
+- **GCC only vectorizes these loops if PGO training runs them on long inputs.**
+  If the new tests are skipped in training, the ``bytes`` checks (2) run at
+  0.14x to 0.85x at 100 bytes on x86-64 and 0.23x to 0.62x on ARM, and
+  ``repr()`` with escapes (3) at 0.7x to 0.9x from 64 characters. The build of
+  all six changes runs the tests in training.
+- Slower in 1 with GCC on x86-64: ``isupper()`` at 1,000 characters (0.77x,
+  fixed by 2) and ``isalpha()`` of Latin-1 strings (0.61x, or 0.81x with all
+  changes).
+- Slower in 3: strings of one character (0.87x to 0.99x), and short strings
+  where most characters are escaped (down to 0.81x).
+- Slower in 4: ``to_bytes()`` of negative numbers with uv (0.79x at 1,000
+  bytes).
+- Slower in 6: sums where one carry runs through the whole number (0.77x to
+  0.93x at 64 to 100 digits). There is no gain up to 30 digits.
+
+Windows and macOS are not measured yet.
+
 Ideas reused from merged upstream changes
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -460,6 +543,7 @@ text, the other copyright holders and the history of the software.
 .. _int-inline-results: https://github.com/artemisart/cpython/tree/int-inline-results
 .. _range-iter-inline: https://github.com/artemisart/cpython/tree/range-iter-inline
 .. _claude/project-thread-67bs20: https://github.com/artemisart/cpython/tree/claude/project-thread-67bs20
+.. _claude/project-thread-mabujr: https://github.com/artemisart/cpython/tree/claude/project-thread-mabujr
 .. _vec/all: https://github.com/artemisart/cpython/tree/vec/all
 .. _inline-long-from-long-for-iter-range: https://github.com/artemisart/cpython/tree/inline-long-from-long-for-iter-range
 .. _pgo-long-inputs: https://github.com/artemisart/cpython/tree/pgo-long-inputs
