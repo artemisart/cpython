@@ -334,8 +334,9 @@ Operation       1 digit         2 digits        4 digits        100 digits
   these operators skip the inline code, so they gain nothing there.
 
 **Small results created inline**, branch `int-inline-results`_. This is one part
-of the small-int branch, prepared for upstream on its own. It is measured
-against upstream ``9c9af0b``. Cached ints are those up to 1,024:
+of the small-int branch. It is not proposed upstream, because most of its gain
+is with GCC only; the smaller version below is. It is measured against upstream
+``9c9af0b``. Cached ints are those up to 1,024:
 
 ==========================  =========  ==========  =========  ===========
 Operation                   x86-64,    x86-64,     x86-64,    ARM Linux,
@@ -363,6 +364,27 @@ Collatz sequence            1.07x      1.01x       1.07x      1.05x
   and a loop that sums ints 1.07x. ``+``, ``-`` and ``*`` barely change, except
   that ``x * y`` on cached ints runs at 0.95x. Two identical builds differ by up
   to 7%.
+
+**Faster range() loops**, branch `range-iter-inline`_. This keeps only the
+``range()`` part of the change above, and is prepared for upstream. It is
+measured on x86-64 Linux against two builds of upstream ``9c9af0b``:
+
+==============================  =================  ==================
+Benchmark                       GCC 13, PGO, LTO   Clang 23, PGO,
+                                                   LTO, BOLT (as uv)
+==============================  =================  ==================
+``range()`` loop, 10 values     1.16x to 1.22x     0.89x to 1.23x
+``range()`` loop, cached ints   1.01x to 1.06x     0.87x to 1.01x
+``range()`` loop, 30-bit ints   1.14x to 1.22x     0.96x to 1.00x
+``[i for i in range(10_000)]``  1.17x to 1.18x     0.84x to 1.23x
+Prime sieve                     1.10x to 1.14x     0.92x to 1.05x
+Nested loops                    1.06x to 1.07x     0.94x to 1.10x
+==============================  =================  ==================
+
+- With GCC, nothing got slower, and ``sum()`` keeps its speed.
+- With Clang 23 there is no clear change. Two identical builds differ by up to
+  1.7x there, and the patched build is mostly between them.
+- Not measured on the M4 yet.
 
 **Compared with upstream issue** `157742`_. Its three open pull requests
 (`157744`_, `157751`_ and `164656`_) mainly speed up other operations. Speedups
@@ -436,6 +458,7 @@ text, the other copyright holders and the history of the software.
 .. _python-build-standalone: https://github.com/astral-sh/python-build-standalone
 .. _int-mul-blocks: https://github.com/artemisart/cpython/tree/int-mul-blocks
 .. _int-inline-results: https://github.com/artemisart/cpython/tree/int-inline-results
+.. _range-iter-inline: https://github.com/artemisart/cpython/tree/range-iter-inline
 .. _claude/project-thread-67bs20: https://github.com/artemisart/cpython/tree/claude/project-thread-67bs20
 .. _vec/all: https://github.com/artemisart/cpython/tree/vec/all
 .. _inline-long-from-long-for-iter-range: https://github.com/artemisart/cpython/tree/inline-long-from-long-for-iter-range
