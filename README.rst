@@ -467,7 +467,11 @@ Nested loops                    1.06x to 1.07x     0.94x to 1.10x
 - With GCC, nothing got slower, and ``sum()`` keeps its speed.
 - With Clang 23 there is no clear change. Two identical builds differ by up to
   1.7x there, and the patched build is mostly between them.
-- Not measured on the M4 yet.
+- On the M4 Pro (Clang 21), a loop over 30-bit ints is 1.10x to 1.15x faster and
+  ``[i for i in range(10_000)]`` 1.12x to 1.14x. The prime sieve gains 1.03x,
+  and loops over cached ints do not change.
+- Slower: on the M4, a loop over values above 30 bits runs at 0.90x to 0.98x.
+  Two identical builds differ by 9% there.
 
 **Compared with upstream issue** `157742`_. Its three open pull requests
 (`157744`_, `157751`_ and `164656`_) mainly speed up other operations. Speedups
