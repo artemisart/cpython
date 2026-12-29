@@ -1506,18 +1506,13 @@ _Py_bytes_repr(const char *data, Py_ssize_t length, int smartquotes,
     /* Compute size of output string */
     squotes = dquotes = 0;
     newsize = 3; /* b'' */
-    Py_ssize_t skip_at = 0;  /* next index at which to look for bytes to skip */
-    for (i = 0; i < length; i++) {
-        if (i == skip_at) {
-            Py_ssize_t n = _Py_bytes_repr_plain_prefix(data + i, length - i);
-            if (newsize > PY_SSIZE_T_MAX - n)
-                goto overflow;
-            newsize += n;
-            i += n;
-            if (i == length)
-                break;
-            skip_at = i + 8;
-        }
+    /* Skip the start of the bytes if it has nothing to escape */
+    i = _Py_bytes_repr_plain_prefix(data, length);
+    if (newsize > PY_SSIZE_T_MAX - i) {
+        goto overflow;
+    }
+    newsize += i;
+    for (; i < length; i++) {
         unsigned char c = data[i];
         Py_ssize_t incr = 1;
         switch(c) {
