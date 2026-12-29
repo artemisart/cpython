@@ -2640,9 +2640,8 @@ class AssortedBytesTest(unittest.TestCase):
         self.assertEqual(f(ByteArraySubclass.Nested(b"abc")), "Nested(b'abc')")
         self.assertEqual(f(ByteArraySubclass.Ŭñıçöđë(b"abc")), "Ŭñıçöđë(b'abc')")
 
-    @support.skip_if_pgo_task
     def test_repr_blocks(self):
-        # repr() counts the bytes in blocks: put each byte value at several
+        # repr() skips 8 plain bytes at a time: put each byte value at several
         # positions around the block sizes.
         def expected(data):
             quote = '"' if b"'" in data and b'"' not in data else "'"
@@ -2652,7 +2651,7 @@ class AssortedBytesTest(unittest.TestCase):
                 escapes.get(c) or
                 ('\\x%02x' % ord(c) if c < ' ' or c >= '\x7f' else c)
                 for c in data.decode('latin-1')) + quote
-        for n in (1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 200):
+        for n in (1, 7, 8, 9, 15, 16, 17, 64, 100, 200):
             for pos in {0, n // 2, n - 1}:
                 for i in range(256):
                     data = b'a' * pos + bytes([i]) + b'a' * (n - pos - 1)
