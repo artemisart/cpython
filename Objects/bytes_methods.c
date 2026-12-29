@@ -122,6 +122,21 @@ _Py_bytes_isdigit(const char *cptr, Py_ssize_t len)
 }
 
 
+/* Only used by str.isprintable() for ASCII strings; the empty string is
+   printable. */
+PyObject*
+_Py_bytes_isprintable(const char *cptr, Py_ssize_t len)
+{
+    const unsigned char *p = (const unsigned char *) cptr;
+    const unsigned char *e = p + len;
+    for (; p < e; p++) {
+        if (*p < 0x20 || *p >= 0x7f)
+            Py_RETURN_FALSE;
+    }
+    Py_RETURN_TRUE;
+}
+
+
 PyDoc_STRVAR_shared(_Py_islower__doc__,
 "B.islower() -> bool\n\
 \n\
@@ -149,8 +164,8 @@ _Py_bytes_islower(const char *cptr, Py_ssize_t len)
     for (; p < e; p++) {
         if (Py_ISUPPER(*p))
             Py_RETURN_FALSE;
-        else if (!cased && Py_ISLOWER(*p))
-            cased = 1;
+        /* No branch, and nothing that the next iteration has to wait for */
+        cased |= Py_ISLOWER(*p);
     }
     return PyBool_FromLong(cased);
 }
@@ -183,8 +198,8 @@ _Py_bytes_isupper(const char *cptr, Py_ssize_t len)
     for (; p < e; p++) {
         if (Py_ISLOWER(*p))
             Py_RETURN_FALSE;
-        else if (!cased && Py_ISUPPER(*p))
-            cased = 1;
+        /* No branch, and nothing that the next iteration has to wait for */
+        cased |= Py_ISUPPER(*p);
     }
     return PyBool_FromLong(cased);
 }
