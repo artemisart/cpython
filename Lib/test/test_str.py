@@ -11,6 +11,7 @@ import datetime
 import itertools
 import operator
 import pickle
+import string
 import struct
 import sys
 import textwrap
@@ -199,6 +200,7 @@ class StrTest(string_tests.StringLikeTest,
         self.assertTypedEqual(repr(WithRepr(StrSubclass('<\U0001f40d>'))), '<\U0001f40d>')
         self.assertRaises(TypeError, repr, WithRepr(b'byte-repr'))
 
+    @support.skip_if_pgo_task
     def test_repr_ascii_blocks(self):
         # repr() counts ASCII characters in blocks: put each ASCII character
         # at several positions around the block sizes.
@@ -223,6 +225,7 @@ class StrTest(string_tests.StringLikeTest,
         s += '"'
         self.assertEqual(repr(s), "'" + s.replace("'", "\\'") + "'")
 
+    @support.skip_if_pgo_task
     def test_splitlines_blocks(self):
         # splitlines() skips text in blocks: put each line break at several
         # positions around the block size, for every character width.
@@ -936,10 +939,46 @@ class StrTest(string_tests.StringLikeTest,
         self.assertFalse("©".isidentifier())
         self.assertFalse("0".isidentifier())
 
+    def test_checks_ascii(self):
+        # ASCII strings have their own path.  Check each ASCII character in
+        # ASCII strings, and in longer ones that also have a non-ASCII letter.
+        lower = set(string.ascii_lowercase)
+        upper = set(string.ascii_uppercase)
+        digits = set(string.digits)
+        printable = {chr(c) for c in range(0x20, 0x7f)}
+        for c in map(chr, range(128)):
+            for filler in '', 'a', 'A', '0', ' ', '!':
+                for letter in '', '\xe9', '\u0101', '\U00010428':
+                    text = filler * 20 + c + filler * 20 + letter
+                    chars = set(text) - {letter}
+                    has_lower = bool(chars & lower or letter)
+                    has_upper = bool(chars & upper)
+                    self.assertIs(text.isalpha(), chars <= lower | upper, text)
+                    self.assertIs(text.isalnum(),
+                                  chars <= lower | upper | digits, text)
+                    self.assertIs(text.isdigit(),
+                                  chars <= digits and not letter, text)
+                    self.assertIs(text.isdecimal(),
+                                  chars <= digits and not letter, text)
+                    self.assertIs(text.isprintable(), chars <= printable, text)
+                    self.assertIs(text.islower(),
+                                  has_lower and not has_upper, text)
+                    self.assertIs(text.isupper(),
+                                  has_upper and not has_lower, text)
+
+    def test_swapcase_ascii(self):
+        text = ''.join(map(chr, range(128)))
+        expected = ''.join(
+            chr(ord(c) ^ 0x20) if c in string.ascii_letters else c
+            for c in text)
+        self.assertEqual(text.swapcase(), expected)
+        self.assertEqual(expected.swapcase(), text)
+        for a, b in zip(text, expected):
+            self.assertEqual(a.swapcase(), b)
+
     def test_ascii_predicates_blocks(self):
         # Long ASCII strings are checked in blocks: put each interesting
         # character at several positions, with lengths around the block size.
-        import string
         lower, upper = string.ascii_lowercase, string.ascii_uppercase
         sets = {
             'isalpha': set(lower + upper),

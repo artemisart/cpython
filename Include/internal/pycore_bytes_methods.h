@@ -50,8 +50,31 @@ extern PyObject* _Py_bytes_maketrans(Py_buffer *frm, Py_buffer *to);
 
 /* Helper for repr(bytes) and repr(bytearray). */
 extern PyObject *_Py_bytes_repr(const char *, Py_ssize_t, int, const char *);
-extern Py_ssize_t _Py_bytes_repr_size(const char *, Py_ssize_t, Py_ssize_t,
-                                      Py_ssize_t *, Py_ssize_t *);
+
+/* Helper for repr() of bytes, bytearray and ASCII str.  Return the length,
+   rounded down to a multiple of 8, of the start of s that has only printable
+   ASCII characters other than quotes and backslashes. */
+static inline Py_ssize_t
+_Py_bytes_repr_plain_prefix(const char *s, Py_ssize_t len)
+{
+    const uint64_t ones = 0x0101010101010101ULL;
+    Py_ssize_t i = 0;
+    for (; len - i >= 8; i += 8) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        /* The high bit of a byte is set if the byte is at least 0x7f, less
+           than ' ', or equal to a quote or a backslash.  A carry or borrow
+           can only come from a byte that is itself one of these. */
+        uint64_t special = w | (w + ones) | (w - ' ' * ones)
+                           | ((w ^ '\'' * ones) - ones)
+                           | ((w ^ '"' * ones) - ones)
+                           | ((w ^ '\\' * ones) - ones);
+        if (special & (0x80 * ones)) {
+            break;
+        }
+    }
+    return i;
+}
 
 /* Shared __doc__ strings. */
 extern const char _Py_isspace__doc__[];

@@ -13245,18 +13245,25 @@ unicode_repr(PyObject *unicode)
     Py_ssize_t squote = 0;
     Py_ssize_t dquote = 0;
     int ikind = PyUnicode_KIND(unicode);
-    Py_ssize_t i = 0;
-    if (PyUnicode_IS_ASCII(unicode)) {
-        /* Vectorizable scan; the loop below only handles other strings */
-        osize = _Py_bytes_repr_size(idata, isize, 0, &squote, &dquote);
-        if (osize < 0) {
-            PyErr_SetString(PyExc_OverflowError,
-                            "string is too long to generate repr");
-            return NULL;
+    /* Read an ASCII string in chunks: skip plain characters before each. */
+    Py_ssize_t end = PyUnicode_IS_ASCII(unicode) ? 0 : isize;
+    for (Py_ssize_t i = 0; ; i++) {
+        if (i == end) {
+            if (i == isize) {
+                break;
+            }
+            Py_ssize_t n = _Py_bytes_repr_plain_prefix(
+                                (const char *)idata + i, isize - i);
+            if (osize > PY_SSIZE_T_MAX - n) {
+                goto overflow;
+            }
+            osize += n;
+            i += n;
+            if (i == isize) {
+                break;
+            }
+            end = Py_MIN(i + 8, isize);
         }
-        i = isize;
-    }
-    for (; i < isize; i++) {
         Py_UCS4 ch = PyUnicode_READ(ikind, idata, i);
         Py_ssize_t incr = 1;
         switch (ch) {
@@ -13281,9 +13288,7 @@ unicode_repr(PyObject *unicode)
                 incr = 10; /* \uHHHHHHHH */
         }
         if (osize > PY_SSIZE_T_MAX - incr) {
-            PyErr_SetString(PyExc_OverflowError,
-                            "string is too long to generate repr");
-            return NULL;
+            goto overflow;
         }
         osize += incr;
     }
@@ -13297,9 +13302,10 @@ unicode_repr(PyObject *unicode)
             osize += squote;
             changed = 1;
         }
-        else
+        else {
             /* Only squote: use dquote, nothing to escape */
             quote = '"';
+        }
     }
     osize += 2;   /* quotes */
 
@@ -13334,6 +13340,11 @@ unicode_repr(PyObject *unicode)
 
     assert(_PyUnicode_CheckConsistency(repr, 1));
     return repr;
+
+overflow:
+    PyErr_SetString(PyExc_OverflowError,
+                    "string is too long to generate repr");
+    return NULL;
 }
 
 /*[clinic input]

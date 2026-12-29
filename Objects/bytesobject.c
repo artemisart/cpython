@@ -1497,15 +1497,42 @@ PyObject *
 _Py_bytes_repr(const char *data, Py_ssize_t length, int smartquotes,
                const char *classname)
 {
-    Py_ssize_t i, newsize, squotes, dquotes;
+    Py_ssize_t i;
+    Py_ssize_t newsize, squotes, dquotes;
     PyObject *v;
     unsigned char quote;
     Py_UCS1 *p;
 
     /* Compute size of output string */
-    newsize = _Py_bytes_repr_size(data, length, 3 /* b'' */, &squotes, &dquotes);
-    if (newsize < 0)
-        goto overflow;
+    squotes = dquotes = 0;
+    newsize = 3; /* b'' */
+    Py_ssize_t skip_at = 0;  /* next index at which to look for bytes to skip */
+    for (i = 0; i < length; i++) {
+        if (i == skip_at) {
+            Py_ssize_t n = _Py_bytes_repr_plain_prefix(data + i, length - i);
+            if (newsize > PY_SSIZE_T_MAX - n)
+                goto overflow;
+            newsize += n;
+            i += n;
+            if (i == length)
+                break;
+            skip_at = i + 8;
+        }
+        unsigned char c = data[i];
+        Py_ssize_t incr = 1;
+        switch(c) {
+        case '\'': squotes++; break;
+        case '"':  dquotes++; break;
+        case '\\': case '\t': case '\n': case '\r':
+            incr = 2; break; /* \C */
+        default:
+            if (c < ' ' || c >= 0x7f)
+                incr = 4; /* \xHH */
+        }
+        if (newsize > PY_SSIZE_T_MAX - incr)
+            goto overflow;
+        newsize += incr;
+    }
     quote = '\'';
     if (smartquotes && squotes && !dquotes)
         quote = '"';

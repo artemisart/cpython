@@ -367,24 +367,6 @@ STRINGLIB(find_linebreak)(const STRINGLIB_CHAR* str, Py_ssize_t i,
         }
     }
 #  undef HAS_ZERO
-#else
-    /* Skip blocks without line break.  The inner loop has a constant trip
-       count and no early exit, so that the compiler vectorizes it.  With 16
-       characters GCC unrolls it completely instead. */
-    while (str_len - i >= 32) {
-        Py_UCS4 found = 0;
-        for (int k = 0; k < 32; k++) {
-            Py_UCS4 c = str[i + k];
-            Py_UCS4 control = c < 0x20 ? 1 : 0;
-            Py_UCS4 nel = c == 0x85 ? 1 : 0;
-            Py_UCS4 separator = (c | 1) == 0x2029 ? 1 : 0;
-            found |= control | nel | separator;
-        }
-        if (found) {
-            break;
-        }
-        i += 32;
-    }
 #endif
     while (i < str_len && !STRINGLIB_ISLINEBREAK(str[i]))
         i++;

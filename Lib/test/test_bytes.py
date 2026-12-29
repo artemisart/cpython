@@ -2640,6 +2640,7 @@ class AssortedBytesTest(unittest.TestCase):
         self.assertEqual(f(ByteArraySubclass.Nested(b"abc")), "Nested(b'abc')")
         self.assertEqual(f(ByteArraySubclass.Ŭñıçöđë(b"abc")), "Ŭñıçöđë(b'abc')")
 
+    @support.skip_if_pgo_task
     def test_repr_blocks(self):
         # repr() counts the bytes in blocks: put each byte value at several
         # positions around the block sizes.
