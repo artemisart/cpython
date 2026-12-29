@@ -1,0 +1,28 @@
+name: ARM benchmark of the PR candidates (temporary)
+on:
+  push:
+    branches: [claude/project-thread-mabujr]
+    paths: [.github/workflows/vecarm.yml]
+permissions:
+  contents: read
+jobs:
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, fetch-depth: 0, filter: 'blob:none'}
+      - run: |
+          sudo apt-get update -q; sudo apt-get install -qy gcc-14 zlib1g-dev libbz2-dev liblzma-dev libffi-dev libssl-dev libsqlite3-dev uuid-dev libzstd-dev > /dev/null
+          git worktree add -q /tmp/main 2d27d356d8; git worktree add -q /tmp/all 8e8e8e7d10
+          build() {
+            cd /tmp/$1
+            X="-g -O2 -Werror=implicit-function-declaration -ffile-prefix-map=/tmp/$1=. -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -mbranch-protection=standard -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer"
+            CC=gcc-14 ./configure -q --enable-optimizations --enable-shared --with-lto --without-ensurepip > conf.log 2>&1
+            make -j2 "EXTRA_CFLAGS=$X" "LDFLAGS=-Wl,-z,relro -Wl,-rpath='\$\$ORIGIN'" > make.log 2>&1 || (tail -40 make.log; exit 1)
+          }
+          build main & build all & wait
+      - run: |
+          mkdir res; lscpu | grep 'Model name'
+          for r in 1 2 3 4 5 6; do for v in main all; do /tmp/$v/python Tools/vecbench/bench.py > res/$v.$r.json; done; done
+          for f in res/*.json; do echo "RES $f $(cat $f)"; done
