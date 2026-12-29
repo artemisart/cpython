@@ -149,82 +149,95 @@ Vectorized loops as six pull requests
 Branch: `claude/project-thread-mabujr`_, on upstream ``main`` (``2d27d35``)
 
 The string, bytes and int parts of the branch above, split into six pull
-request candidates. Each one was built alone (2 on top of 1), with the
-compilers and options of common Python distributions:
+request candidates. This is their second version, measured on 2026-12-29 with
+the compilers and options of common Python distributions:
 
 - **uv:** Clang 23, PGO, full LTO, BOLT and tail calls, on x86-64 Linux.
 - **Docker:** GCC 14 with PGO, LTO and the flags of the ``python`` images, on
-  x86-64 Linux and ARM Linux. The ARM results, and those of 2 and 3 on
-  x86-64, are for one build of all six changes.
+  x86-64 Linux and ARM Linux.
+- **Windows:** MSVC v145 with PGO and tail calls, on x64.
+- **M4:** Apple Clang 21 with PGO and LTO, like the python.org installer.
+
+The first rows are for a build of 1 alone. The others are for a build of all
+six changes, except 3 to 6 on x86-64 Linux, which were built alone.
 
 Sizes are in characters, bytes or 30-bit digits. Ranges cover the operations
 of each change, and values below 1x are slower:
 
-==============================================  ======  ===============  ===============  ===============
-Change                                          Size    uv, x86-64       Docker, x86-64   Docker, ARM
-==============================================  ======  ===============  ===============  ===============
-1. ASCII ``str`` checks, ``swapcase()``         8       1.2x to 1.8x     1.2x to 3.6x     -
-\                                               30      1.4x to 2.8x     1.2x to 7.5x     -
-\                                               100     1.5x to 4.1x     0.93x to 12x     -
-\                                               1,000   1.3x to 3.9x     0.77x to 13x     -
-1 and 2: ASCII ``str`` checks, ``swapcase()``   8       1.2x to 1.8x     1.3x to 4.0x     1.3x to 3.7x
-\                                               30      1.3x to 2.9x     1.7x to 9.1x     1.6x to 9.2x
-\                                               100     4.2x to 7.7x     4.6x to 28x      3.5x to 26x
-\                                               1,000   9.5x to 22x      15x to 106x      10x to 84x
-2. ``bytes`` checks, ``swapcase()``             8       0.95x to 1.1x    1.0x to 1.3x     0.98x to 1.2x
-\                                               30      0.82x to 1.2x    1.0x to 2.0x     0.93x to 1.4x
-\                                               100     2.2x to 3.6x     2.2x to 5.0x     1.5x to 2.9x
-\                                               1,000   4.9x to 9.0x     4.0x to 19x      2.5x to 8.5x
-3. ``repr()``, nothing to escape                8       0.99x to 1.2x    1.1x to 1.2x     1.0x to 1.2x
-\                                               30      1.3x to 1.9x     1.5x to 2.0x     1.2x to 1.6x
-\                                               100     2.3x to 4.4x     2.5x to 4.7x     1.9x to 3.2x
-\                                               1,000   6.7x to 12x      7.4x to 15x      4.9x to 9.3x
-3. ``repr()``, one newline per 20               8       1.1x to 1.2x     1.1x to 1.3x     1.0x to 1.2x
-\                                               30      1.1x             1.3x to 1.4x     0.97x to 0.98x
-\                                               100     1.2x             1.4x to 1.6x     1.1x to 1.2x
-\                                               1,000   1.5x to 1.6x     1.6x to 1.8x     1.4x
-4. ``int.from_bytes()``                         8       1.0x             1.0x to 1.1x     0.98x
-\                                               30      1.2x             1.2x to 1.3x     1.1x
-\                                               100     1.6x to 1.7x     1.5x to 1.6x     1.3x
-\                                               1,000   4.4x to 4.6x     3.3x to 3.8x     2.7x
-4. ``int.to_bytes()``                           8       0.96x            0.96x to 0.97x   0.96x to 0.97x
-\                                               30      1.1x             0.96x to 0.99x   1.0x
-\                                               100     1.8x             1.0x to 1.2x     1.2x
-\                                               1,000   5.0x to 5.2x     1.5x to 1.8x     1.7x to 1.8x
-5. ``splitlines()``, one long line              8       1.0x to 1.1x     1.0x to 1.1x     0.99x to 1.2x
-\                                               30      1.2x to 1.3x     1.0x to 1.2x     1.1x to 1.2x
-\                                               100     1.8x to 2.1x     1.4x to 1.6x     1.3x to 1.5x
-\                                               1,000   3.7x to 5.0x     3.1x to 3.2x     1.9x to 3.2x
-5. ``splitlines()``, 20 per line                8       1.1x             0.97x to 1.1x    0.99x to 1.2x
-\                                               30      1.0x to 1.2x     1.0x to 1.1x     1.0x to 1.1x
-\                                               100     1.1x to 1.4x     1.1x to 1.2x     1.1x
-\                                               1,000   1.2x to 1.6x     1.2x             1.1x
-5. ``splitlines()``, emoji                      8       0.95x to 0.97x   0.86x to 0.88x   0.99x to 1.0x
-\                                               30      0.93x to 0.94x   0.78x to 0.84x   0.95x to 0.98x
-\                                               100     0.89x to 1.7x    0.61x to 0.64x   0.73x to 0.76x
-\                                               1,000   0.90x to 2.7x    0.48x to 0.54x   0.62x to 0.64x
-6. Int ``+`` and ``-``                          8       0.97x to 1.0x    0.97x to 0.99x   0.95x to 0.99x
-\                                               30      0.90x to 1.0x    0.96x to 0.99x   0.96x to 0.99x
-\                                               100     1.8x to 2.3x     1.4x to 1.8x     1.2x to 1.3x
-\                                               1,000   4.0x to 5.2x     2.6x to 4.9x     1.6x to 2.5x
-==============================================  ======  ===============  ===============  ===============
+==============================================  ======  ==============  ==============  ==============  ==============  ==============
+Change                                          Size    uv, x86-64      Docker, x86-64  Docker, ARM     Windows         M4
+==============================================  ======  ==============  ==============  ==============  ==============  ==============
+1. ASCII ``str`` checks, ``swapcase()``         8       1.2x to 2.0x    1.3x to 3.4x    -               1.4x to 3.7x    1.0x to 2.0x
+\                                               30      1.3x to 3.0x    1.6x to 7.2x    -               2.3x to 4.7x    1.0x to 2.3x
+\                                               100     1.3x to 4.0x    2.0x to 12x     -               2.5x to 6.4x    1.2x to 3.5x
+\                                               1,000   1.3x to 4.0x    2.4x to 15x     -               3.7x to 8.1x    1.2x to 3.4x
+1 and 2: ASCII ``str`` checks, ``swapcase()``   8       1.2x to 2.3x    1.2x to 3.8x    1.3x to 3.8x    1.2x to 4.0x    1.1x to 2.1x
+\                                               30      1.1x to 4.3x    1.6x to 9.0x    1.6x to 9.3x    2.2x to 5.6x    1.1x to 3.5x
+\                                               100     4.2x to 12x     4.5x to 28x     3.5x to 26x     5.6x to 14x     4.2x to 9.8x
+\                                               1,000   9.2x to 25x     15x to 103x     10x to 84x      13x to 42x      14x to 27x
+2. ``bytes`` checks, ``swapcase()``             8       0.99x to 1.2x   0.96x to 1.3x   0.99x to 1.2x   0.77x to 1.2x   0.95x to 1.2x
+\                                               30      0.83x to 1.8x   0.98x to 1.8x   0.98x to 1.5x   0.71x to 1.4x   0.98x to 2.2x
+\                                               100     2.3x to 3.8x    2.2x to 5.0x    1.5x to 2.9x    1.9x to 3.0x    3.4x to 5.2x
+\                                               1,000   5.0x to 9.0x    3.9x to 18x     2.5x to 8.5x    2.7x to 7.0x    7.4x to 24x
+3. ``repr()``, nothing to escape                8       1.1x to 1.3x    1.2x to 1.3x    1.1x to 1.3x    1.1x to 1.3x    1.2x to 1.5x
+\                                               30      1.4x to 2.1x    1.5x to 2.2x    1.3x to 1.7x    1.4x to 2.5x    1.5x to 2.1x
+\                                               100     2.5x to 4.5x    2.5x to 4.7x    1.9x to 3.3x    2.4x to 4.6x    2.9x to 5.2x
+\                                               1,000   5.9x to 10x     6.1x to 12x     4.3x to 8.0x    5.5x to 9.3x    6.1x to 13x
+3. ``repr()``, one newline per 20               8       1.2x to 1.3x    1.2x to 1.3x    1.1x to 1.3x    1.1x to 1.3x    1.3x to 1.5x
+\                                               30      1.2x            1.2x            1.1x            1.1x to 1.2x    1.1x
+\                                               100     1.1x            0.97x to 1.1x   0.98x to 1.0x   0.84x to 1.1x   0.97x to 1.0x
+\                                               1,000   1.0x to 1.1x    0.92x to 1.1x   0.95x to 1.0x   0.78x to 1.1x   0.82x to 0.95x
+4. ``int.from_bytes()``                         8       1.0x            1.0x to 1.1x    0.99x to 1.0x   1.0x            0.99x to 1.0x
+\                                               30      1.2x            1.2x to 1.3x    1.2x            1.2x to 1.3x    1.2x to 1.3x
+\                                               100     1.6x to 1.7x    1.5x to 1.6x    1.3x            1.7x to 1.8x    1.7x
+\                                               1,000   4.4x to 4.6x    3.3x to 3.8x    2.7x            4.5x to 4.9x    4.8x to 5.1x
+4. ``int.to_bytes()``                           8       0.96x           0.96x to 0.97x  0.97x to 0.98x  0.97x to 0.98x  0.98x
+\                                               30      1.1x            0.96x to 0.99x  1.0x            1.1x            1.1x
+\                                               100     1.8x            1.0x to 1.2x    1.2x            1.7x to 1.8x    2.1x
+\                                               1,000   5.0x to 5.2x    1.5x to 1.8x    1.8x            3.9x to 4.3x    6.8x to 7.0x
+5. ``splitlines()``, one long line              8       1.0x to 1.1x    1.1x to 1.2x    0.95x to 1.1x   1.0x to 1.1x    1.1x to 1.2x
+\                                               30      1.1x to 1.3x    1.1x to 1.2x    1.1x to 1.2x    1.1x to 1.3x    1.3x to 1.4x
+\                                               100     1.8x to 2.2x    1.6x to 1.7x    1.3x to 1.5x    1.9x to 2.0x    2.0x to 2.2x
+\                                               1,000   2.7x to 5.0x    2.8x to 3.2x    1.9x to 3.1x    3.0x to 3.3x    3.8x to 4.8x
+5. ``splitlines()``, 20 per line                8       1.0x to 1.1x    1.0x to 1.2x    0.95x to 1.1x   1.0x to 1.1x    1.1x
+\                                               30      1.0x to 1.2x    1.0x to 1.1x    1.0x            1.0x to 1.1x    1.1x to 1.2x
+\                                               100     1.1x to 1.4x    1.1x to 1.2x    1.1x            1.0x to 1.2x    1.2x to 1.3x
+\                                               1,000   1.3x to 1.6x    1.1x to 1.3x    1.1x            1.1x to 1.2x    1.1x to 1.3x
+5. ``splitlines()``, emoji                      8       0.98x           1.0x            1.0x            1.0x            0.99x to 1.0x
+\                                               30      0.95x to 0.99x  0.92x to 0.93x  0.97x to 0.99x  0.96x to 1.0x   0.98x to 0.99x
+\                                               100     0.98x           0.85x to 0.92x  0.98x to 0.99x  1.0x            0.97x to 1.1x
+\                                               1,000   0.99x to 1.0x   0.77x to 0.91x  0.99x to 1.0x   0.98x to 1.0x   0.95x to 0.99x
+6. Int ``+`` and ``-``                          8       0.97x to 1.0x   0.97x to 0.99x  0.96x to 0.97x  0.99x to 1.0x   0.98x to 1.0x
+\                                               30      0.90x to 1.0x   0.96x to 0.99x  0.96x to 0.97x  0.98x to 1.0x   0.95x to 0.97x
+\                                               100     1.8x to 2.3x    1.4x to 1.8x    1.2x to 1.3x    1.5x to 1.9x    1.9x to 2.3x
+\                                               1,000   4.0x to 5.2x    2.6x to 4.9x    1.6x to 2.5x    2.3x to 4.4x    5.1x to 5.5x
+==============================================  ======  ==============  ==============  ==============  ==============  ==============
 
-- **GCC only vectorizes these loops if PGO training runs them on long inputs.**
-  If the new tests are skipped in training, the ``bytes`` checks (2) run at
-  0.14x to 0.85x at 100 bytes on x86-64 and 0.23x to 0.62x on ARM, and
-  ``repr()`` with escapes (3) at 0.7x to 0.9x from 64 characters. The build of
-  all six changes runs the tests in training.
-- Slower in 1 with GCC on x86-64: ``isupper()`` at 1,000 characters (0.77x,
-  fixed by 2) and ``isalpha()`` of Latin-1 strings (0.61x, or 0.81x with all
-  changes).
-- Slower in 3: strings of one character (0.87x to 0.99x), and short strings
-  where most characters are escaped (down to 0.81x).
-- Slower in 4: ``to_bytes()`` of negative numbers with uv (0.79x at 1,000
-  bytes).
+- **GCC and MSVC only vectorize the loops of 2 if PGO training runs them on
+  long inputs.** With the new tests skipped in training, some ``bytes`` checks
+  run at 0.14x to 0.36x at 1,000 bytes. The tests are now part of the training.
+- 1 on Latin-1 strings: 0.90x to 1.8x with GCC, 1.0x to 1.1x with uv, 0.90x to
+  1.1x on Windows and 0.93x to 1.0x on the M4. One exception on the M4 is
+  ``isalpha()`` at 0.71x to 0.88x: its loop crosses a 4 KB page boundary in
+  that build, and has the same instructions as before.
+- 1 also changes ``bytes.islower()`` and ``bytes.isupper()``: 1.1x to 3.0x
+  with GCC from 30 bytes, but 0.85x to 0.93x with uv at 30 to 100 bytes. 2
+  replaces those loops.
+- Slower in 2: checks of 8 to 30 bytes on Windows (0.71x to 0.95x for most of
+  them).
+- Slower in 3: long ``bytes`` with newlines on Windows (0.78x to 0.84x from 64
+  bytes, measured before their test joined the PGO training), and strings of
+  only newlines with GCC on x86-64 (0.78x to 0.85x from 30 characters).
+- Slower in 4: ``to_bytes()`` of negative numbers, with uv (0.79x) and on the
+  M4 (0.73x) at 1,000 bytes.
+- Slower in 5: lines of 4 characters (0.89x to 1.0x). The emoji row with GCC
+  on x86-64 is noise between builds: the loop is the same as in ``main``, and
+  the build of 3, which doesn't touch it, has the same 0.77x.
 - Slower in 6: sums where one carry runs through the whole number (0.77x to
-  0.93x at 64 to 100 digits). There is no gain up to 30 digits.
+  0.95x from 64 digits). There is no gain up to 30 digits.
 
-Windows and macOS are not measured yet.
+Differences below about 10% are noise on most rows. On Windows, two identical
+builds of ``main`` differ by more than 5% on a quarter of the rows.
 
 Ideas reused from merged upstream changes
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
