@@ -9,7 +9,10 @@ extern "C" {
 #endif
 
 #include "pycore_bytesobject.h"   // _PyBytesWriter
+#include "pycore_freelist.h"      // _PyFreeList_Pop()
+#include "pycore_object.h"        // _PyObject_Init()
 #include "pycore_runtime.h"       // _Py_SINGLETON()
+#include "pycore_stackref.h"      // _PyStackRef
 
 /*
  * Default int base conversion size limitation: Denial of Service prevention.
@@ -344,6 +347,41 @@ static inline int
 _PyLong_CheckExactAndCompact(PyObject *op)
 {
     return PyLong_CheckExact(op) && _PyLong_IsCompact((const PyLongObject *)op);
+}
+
+static inline int
+_PyLong_IsMediumInt(stwodigits x)
+{
+    /* Take care that we are comparing unsigned values. */
+    twodigits x_plus_mask = ((twodigits)x) + PyLong_MASK;
+    return x_plus_mask < ((twodigits)PyLong_MASK) + PyLong_BASE;
+}
+
+/* Create a compact int. Do not raise.
+ * Return PyStackRef_NULL if x is not compact or if it fails to allocate. */
+static inline _PyStackRef
+_PyCompactLong_FromSTwoDigits(PyThreadState *tstate, stwodigits x)
+{
+    if (_PY_IS_SMALL_INT(x)) {
+        return PyStackRef_FromPyObjectBorrow(
+            (PyObject *)&_PyLong_SMALL_INTS[_PY_NSMALLNEGINTS + (sdigit)x]);
+    }
+    if (!_PyLong_IsMediumInt(x)) {
+        return PyStackRef_NULL;
+    }
+    struct _Py_freelists *freelists = _PyThreadState_GetFreelists(tstate);
+    PyLongObject *v = (PyLongObject *)_PyFreeList_Pop(&freelists->ints);
+    if (v == NULL) {
+        v = (PyLongObject *)PyObject_Malloc(sizeof(PyLongObject));
+        if (v == NULL) {
+            return PyStackRef_NULL;
+        }
+        _PyObject_Init((PyObject *)v, &PyLong_Type);
+        _PyLong_InitTag(v);
+    }
+    _PyLong_SetSignAndDigitCount(v, x < 0 ? -1 : 1, 1);
+    v->long_value.ob_digit[0] = (digit)(x < 0 ? -x : x);
+    return PyStackRef_FromPyObjectStealMortal((PyObject *)v);
 }
 
 #ifdef __cplusplus

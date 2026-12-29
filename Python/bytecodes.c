@@ -4079,9 +4079,12 @@ dummy_func(
             long value = r->start;
             r->start = value + r->step;
             r->len--;
-            PyObject *res = PyLong_FromLong(value);
-            ERROR_IF(res == NULL);
-            next = PyStackRef_FromPyObjectSteal(res);
+            next = _PyCompactLong_FromSTwoDigits(tstate, value);
+            if (PyStackRef_IsNull(next)) {
+                PyObject *res = PyLong_FromLong(value);
+                ERROR_IF(res == NULL);
+                next = PyStackRef_FromPyObjectSteal(res);
+            }
         }
 
         macro(FOR_ITER_RANGE) =

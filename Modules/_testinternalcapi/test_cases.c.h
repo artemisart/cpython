@@ -6609,11 +6609,14 @@
                 long value = r->start;
                 r->start = value + r->step;
                 r->len--;
-                PyObject *res = PyLong_FromLong(value);
-                if (res == NULL) {
-                    JUMP_TO_LABEL(error);
+                next = _PyCompactLong_FromSTwoDigits(tstate, value);
+                if (PyStackRef_IsNull(next)) {
+                    PyObject *res = PyLong_FromLong(value);
+                    if (res == NULL) {
+                        JUMP_TO_LABEL(error);
+                    }
+                    next = PyStackRef_FromPyObjectSteal(res);
                 }
-                next = PyStackRef_FromPyObjectSteal(res);
             }
             stack_pointer[0] = next;
             stack_pointer += 1;

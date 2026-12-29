@@ -1668,6 +1668,24 @@ class TestSpecializer(TestBase):
 
     @cpython_only
     @requires_specialization
+    def test_for_iter_range_value_size(self):
+        def for_iter_range(r):
+            result = []
+            for i in r:
+                result.append(i)
+            return result
+
+        for_iter_range(range(_testinternalcapi.SPECIALIZATION_THRESHOLD))
+        self.assert_specialized(for_iter_range, "FOR_ITER_RANGE")
+        compact_limit = 1 << sys.int_info.bits_per_digit
+        for middle in 0, -5, 1025, compact_limit, -compact_limit, 2**31 - 5:
+            with self.subTest(middle=middle):
+                r = range(middle - 3, middle + 4)
+                self.assertEqual(for_iter_range(r), [middle + i for i in range(-3, 4)])
+                self.assertEqual(for_iter_range(r[::-1]), [middle + i for i in range(3, -4, -1)])
+
+    @cpython_only
+    @requires_specialization
     def test_load_super_attr(self):
         """Ensure that LOAD_SUPER_ATTR is specialized as expected."""
 
