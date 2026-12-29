@@ -939,13 +939,17 @@ class StrTest(string_tests.StringLikeTest,
         self.assertFalse("©".isidentifier())
         self.assertFalse("0".isidentifier())
 
-    def test_checks_ascii(self):
+    def test_ascii_checks_and_swapcase(self):
         # ASCII strings have their own path.  Check each ASCII character in
         # ASCII strings, and in longer ones that also have a non-ASCII letter.
         lower = set(string.ascii_lowercase)
         upper = set(string.ascii_uppercase)
         digits = set(string.digits)
         printable = {chr(c) for c in range(0x20, 0x7f)}
+        swapped = str.maketrans(
+            string.ascii_letters + '\xe9\u0101\U00010428',
+            string.ascii_uppercase + string.ascii_lowercase
+            + '\xc9\u0100\U00010400')
         for c in map(chr, range(128)):
             for filler in '', 'a', 'A', '0', ' ', '!':
                 for letter in '', '\xe9', '\u0101', '\U00010428':
@@ -965,16 +969,8 @@ class StrTest(string_tests.StringLikeTest,
                                   has_lower and not has_upper, text)
                     self.assertIs(text.isupper(),
                                   has_upper and not has_lower, text)
-
-    def test_swapcase_ascii(self):
-        text = ''.join(map(chr, range(128)))
-        expected = ''.join(
-            chr(ord(c) ^ 0x20) if c in string.ascii_letters else c
-            for c in text)
-        self.assertEqual(text.swapcase(), expected)
-        self.assertEqual(expected.swapcase(), text)
-        for a, b in zip(text, expected):
-            self.assertEqual(a.swapcase(), b)
+                    self.assertEqual(text.swapcase(),
+                                     text.translate(swapped))
 
     def test_ascii_predicates_blocks(self):
         # Long ASCII strings are checked in blocks: put each interesting
