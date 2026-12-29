@@ -933,14 +933,12 @@ typedef enum {YES = 0, MAYBE = 1, NO = 2} QuickcheckResult;
 /* Inlined once per string kind, so that the loop does not test the kind of
  * the string for each character. */
 static inline Py_ALWAYS_INLINE QuickcheckResult
-quickcheck_loop(int kind, PyObject *input, int quickcheck_shift, bool yes_only,
-                Py_UCS4 first_relevant)
+quickcheck_loop(int kind, const void *data, Py_ssize_t len,
+                int quickcheck_shift, bool yes_only, Py_UCS4 first_relevant)
 {
-    const void *data = PyUnicode_DATA(input);
-    Py_ssize_t len = PyUnicode_GET_LENGTH(input);
-    Py_ssize_t i = 0;
     unsigned char prev_combining = 0;
     QuickcheckResult result = YES; /* certainly normalized, unless we find something */
+    Py_ssize_t i = 0;
 
     while (i < len) {
         Py_UCS4 ch = PyUnicode_READ(kind, data, i++);
@@ -1003,19 +1001,26 @@ is_normalized_quickcheck(PyObject *self, PyObject *input, bool nfc, bool k,
         return YES;
     }
 
+    Py_ssize_t len;
+    int kind;
+    const void *data;
+
     /* The two quickcheck bits at this shift have type QuickcheckResult. */
     int quickcheck_shift = (nfc ? 4 : 0) + (k ? 2 : 0);
 
-    switch (PyUnicode_KIND(input)) {
+    kind = PyUnicode_KIND(input);
+    data = PyUnicode_DATA(input);
+    len = PyUnicode_GET_LENGTH(input);
+    switch (kind) {
     case PyUnicode_1BYTE_KIND:
-        return quickcheck_loop(PyUnicode_1BYTE_KIND, input, quickcheck_shift,
-                               yes_only, first_relevant);
+        return quickcheck_loop(PyUnicode_1BYTE_KIND, data, len,
+                               quickcheck_shift, yes_only, first_relevant);
     case PyUnicode_2BYTE_KIND:
-        return quickcheck_loop(PyUnicode_2BYTE_KIND, input, quickcheck_shift,
-                               yes_only, first_relevant);
+        return quickcheck_loop(PyUnicode_2BYTE_KIND, data, len,
+                               quickcheck_shift, yes_only, first_relevant);
     default:
-        return quickcheck_loop(PyUnicode_4BYTE_KIND, input, quickcheck_shift,
-                               yes_only, first_relevant);
+        return quickcheck_loop(PyUnicode_4BYTE_KIND, data, len,
+                               quickcheck_shift, yes_only, first_relevant);
     }
 }
 
