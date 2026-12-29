@@ -10,15 +10,15 @@ NFC normalization
 
 Branch: `nfc-latin1-fast-path`_, upstream pull request `164749`_
 
-``unicodedata.normalize("NFC", s)`` returns early for any Latin-1 string,
-because NFC never changes one. Three other options were compared with it:
+The pull request uses the "Both, split" option, chosen from four:
 
+- **Early return:** ``unicodedata.normalize("NFC", s)`` returns at once for any
+  Latin-1 string, because NFC never changes one.
 - **Skip lookups:** a suggestion from the review, `eendebakpt's branch`_. The
   loop skips the database lookup for characters that cannot matter, such as
   those below U+0300 for NFC.
 - **Early, split:** the early return, with a separate loop for each string
-  width (1, 2 or 4 bytes per character). Branch:
-  `claude/project-thread-v78lgg`_.
+  width (1, 2 or 4 bytes per character), as in commit `ac091c0`_.
 - **Both, split:** the early return, the skipped lookups and separate loops.
 
 Speedups relative to upstream ``main`` (``9c9af0b``) for 1,000 characters,
@@ -43,15 +43,15 @@ x86-64 Linux (Xeon), GCC 13 / Clang 23:
 ==============================  =============  =============  =============  =============
 Text                            Early return   Skip lookups   Early, split   Both, split
 ==============================  =============  =============  =============  =============
-NFC, Latin-1, 5 characters      1.2x / 1.3x    0.99x / 1.2x   1.3x / 1.3x    1.2x / 1.2x
-NFC, Latin-1, 40 characters     2.9x / 3.6x    1.2x / 2.4x    3.0x / 3.7x    3.0x / 3.4x
-NFC, Latin-1                    39x / 57x      1.8x / 4.6x    39x / 59x      39x / 53x
-NFC, Polish                     0.98x / 1.0x   1.9x / 4.3x    1.1x / 1.0x    2.3x / 4.2x
-NFC, English with curly quotes  0.99x / 1.0x   0.86x / 1.7x   1.1x / 1.0x    0.94x / 2.0x
+NFC, Latin-1, 5 characters      1.2x / 1.3x    0.99x / 1.2x   1.3x / 1.3x    1.2x / 1.3x
+NFC, Latin-1, 40 characters     2.9x / 3.6x    1.2x / 2.4x    3.0x / 3.7x    2.9x / 3.8x
+NFC, Latin-1                    39x / 57x      1.8x / 4.6x    39x / 59x      39x / 58x
+NFC, Polish                     0.98x / 1.0x   1.9x / 4.3x    1.1x / 1.0x    2.3x / 4.3x
+NFC, English with curly quotes  0.99x / 1.0x   0.86x / 1.7x   1.1x / 1.0x    1.0x / 1.3x
 NFC, Cyrillic                   1.0x / 0.99x   0.88x / 1.2x   1.1x / 1.0x    1.1x / 1.2x
 NFC, Chinese                    1.0x / 1.0x    0.88x / 1.0x   1.1x / 1.0x    1.1x / 1.0x
-NFKC, Latin-1                   1.0x / 1.0x    0.80x / 2.0x   1.1x / 1.0x    1.4x / 1.3x
-NFKC, Cyrillic                  0.99x / 1.0x   1.1x / 1.2x    1.1x / 1.0x    1.3x / 1.2x
+NFKC, Latin-1                   1.0x / 1.0x    0.80x / 2.0x   1.1x / 1.0x    1.3x / 1.5x
+NFKC, Cyrillic                  0.99x / 1.0x   1.1x / 1.2x    1.1x / 1.0x    1.2x / 1.2x
 ==============================  =============  =============  =============  =============
 
 The builds follow common Python distributions. The M4 build uses Apple Clang
@@ -68,8 +68,13 @@ On the M4, the early return alone makes NFKC slower. In ``main``, Clang gives
 NFKC a separate loop for each string width, and it stops doing so after any
 change to the function. Splitting the loop in the source fixes this. "Early,
 split" has no slowdown above the noise in these tables. "Both, split" also
-makes ``is_normalized()`` slower on Cyrillic: 0.68x on the M4 and 0.76x with
-GCC, but 1.2x with Clang 23.
+makes ``is_normalized()`` slower on Cyrillic on the M4 (0.68x), but not with
+GCC (1.1x) or Clang 23 (1.2x). With GCC, a random mix of half Latin and half
+Cyrillic characters runs at 0.90x.
+
+The x86-64 results of "Both, split" are for the final, simplified code (one
+check for ASCII and Latin-1). Its M4 results are for the version before that
+cleanup.
 
 Noise: two runs of the same build differ by up to 4% on the M4 in nearly all
 cases. On x86-64, differences below about 10% are noise. NFD of decomposed
@@ -427,7 +432,7 @@ text, the other copyright holders and the history of the software.
 .. _nfc-latin1-fast-path: https://github.com/artemisart/cpython/tree/nfc-latin1-fast-path
 .. _164749: https://github.com/python/cpython/pull/164749
 .. _eendebakpt's branch: https://github.com/eendebakpt/cpython/tree/unicodedata-quickcheck-skip-lookup
-.. _claude/project-thread-v78lgg: https://github.com/artemisart/cpython/tree/claude/project-thread-v78lgg
+.. _ac091c0: https://github.com/artemisart/cpython/commit/ac091c0
 .. _python-build-standalone: https://github.com/astral-sh/python-build-standalone
 .. _int-mul-blocks: https://github.com/artemisart/cpython/tree/int-mul-blocks
 .. _int-inline-results: https://github.com/artemisart/cpython/tree/int-inline-results
