@@ -1506,7 +1506,13 @@ _Py_bytes_repr(const char *data, Py_ssize_t length, int smartquotes,
     /* Compute size of output string */
     squotes = dquotes = 0;
     newsize = 3; /* b'' */
-    for (i = 0; i < length; i++) {
+    /* Skip the start of the bytes if it has nothing to escape */
+    i = _Py_bytes_repr_plain_prefix(data, length);
+    if (newsize > PY_SSIZE_T_MAX - i) {
+        goto overflow;
+    }
+    newsize += i;
+    for (; i < length; i++) {
         unsigned char c = data[i];
         Py_ssize_t incr = 1;
         switch(c) {
@@ -1538,7 +1544,14 @@ _Py_bytes_repr(const char *data, Py_ssize_t length, int smartquotes,
     p = PyUnicode_1BYTE_DATA(v);
 
     *p++ = 'b', *p++ = quote;
-    for (i = 0; i < length; i++) {
+    i = 0;
+    if (newsize == length + 3) {
+        /* Nothing to escape */
+        memcpy(p, data, length);
+        p += length;
+        i = length;
+    }
+    for (; i < length; i++) {
         unsigned char c = data[i];
         if (c == quote || c == '\\')
             *p++ = '\\', *p++ = c;

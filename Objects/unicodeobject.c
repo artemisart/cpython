@@ -13203,7 +13203,12 @@ unicode_repr(PyObject *unicode)
     Py_ssize_t squote = 0;
     Py_ssize_t dquote = 0;
     int ikind = PyUnicode_KIND(unicode);
-    for (Py_ssize_t i = 0; i < isize; i++) {
+    Py_ssize_t i = 0;
+    if (PyUnicode_IS_ASCII(unicode)) {
+        /* Skip the start of the string if it has nothing to escape */
+        i = osize = _Py_bytes_repr_plain_prefix(idata, isize);
+    }
+    for (; i < isize; i++) {
         Py_UCS4 ch = PyUnicode_READ(ikind, idata, i);
         Py_ssize_t incr = 1;
         switch (ch) {
@@ -13238,13 +13243,16 @@ unicode_repr(PyObject *unicode)
     Py_UCS4 quote = '\'';
     int changed = (osize != isize);
     if (squote) {
-        changed = 1;
-        if (dquote)
+        if (dquote) {
             /* Both squote and dquote present. Use squote,
                and escape them */
             osize += squote;
-        else
+            changed = 1;
+        }
+        else {
+            /* Only squote: use dquote, nothing to escape */
             quote = '"';
+        }
     }
     osize += 2;   /* quotes */
 
