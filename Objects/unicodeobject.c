@@ -13245,10 +13245,13 @@ unicode_repr(PyObject *unicode)
     Py_ssize_t squote = 0;
     Py_ssize_t dquote = 0;
     int ikind = PyUnicode_KIND(unicode);
-    /* Next index at which to look for characters to skip */
-    Py_ssize_t skip_at = PyUnicode_IS_ASCII(unicode) ? 0 : -1;
-    for (Py_ssize_t i = 0; i < isize; i++) {
-        if (i == skip_at) {
+    /* Read an ASCII string in chunks: skip plain characters before each. */
+    Py_ssize_t end = PyUnicode_IS_ASCII(unicode) ? 0 : isize;
+    for (Py_ssize_t i = 0; ; i++) {
+        if (i == end) {
+            if (i == isize) {
+                break;
+            }
             Py_ssize_t n = _Py_bytes_repr_plain_prefix(
                                 (const char *)idata + i, isize - i);
             if (osize > PY_SSIZE_T_MAX - n) {
@@ -13259,7 +13262,7 @@ unicode_repr(PyObject *unicode)
             if (i == isize) {
                 break;
             }
-            skip_at = i + 8;
+            end = Py_MIN(i + 8, isize);
         }
         Py_UCS4 ch = PyUnicode_READ(ikind, idata, i);
         Py_ssize_t incr = 1;
