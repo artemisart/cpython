@@ -202,7 +202,7 @@ class StrTest(string_tests.StringLikeTest,
 
     @support.skip_if_pgo_task
     def test_repr_ascii_blocks(self):
-        # repr() counts ASCII characters in blocks: put each ASCII character
+        # repr() skips 8 plain characters at a time: put each ASCII character
         # at several positions around the block sizes.
         def expected(s):
             quote = '"' if "'" in s and '"' not in s else "'"
@@ -212,7 +212,7 @@ class StrTest(string_tests.StringLikeTest,
                 escapes.get(c) or
                 ('\\x%02x' % ord(c) if c < ' ' or c == '\x7f' else c)
                 for c in s) + quote
-        for n in (1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 200):
+        for n in (1, 7, 8, 9, 15, 16, 17, 64, 100, 200):
             for pos in {0, n // 2, n - 1}:
                 for i in range(128):
                     s = 'a' * pos + chr(i) + 'a' * (n - pos - 1)
