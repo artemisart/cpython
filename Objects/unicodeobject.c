@@ -13203,7 +13203,25 @@ unicode_repr(PyObject *unicode)
     Py_ssize_t squote = 0;
     Py_ssize_t dquote = 0;
     int ikind = PyUnicode_KIND(unicode);
-    for (Py_ssize_t i = 0; i < isize; i++) {
+    /* Read an ASCII string in chunks: skip plain characters before each. */
+    Py_ssize_t end = PyUnicode_IS_ASCII(unicode) ? 0 : isize;
+    for (Py_ssize_t i = 0; ; i++) {
+        if (i == end) {
+            if (i == isize) {
+                break;
+            }
+            Py_ssize_t n = _Py_bytes_repr_plain_prefix(
+                                (const char *)idata + i, isize - i);
+            if (osize > PY_SSIZE_T_MAX - n) {
+                goto overflow;
+            }
+            osize += n;
+            i += n;
+            if (i == isize) {
+                break;
+            }
+            end = Py_MIN(i + 8, isize);
+        }
         Py_UCS4 ch = PyUnicode_READ(ikind, idata, i);
         Py_ssize_t incr = 1;
         switch (ch) {
@@ -13228,9 +13246,7 @@ unicode_repr(PyObject *unicode)
                 incr = 10; /* \uHHHHHHHH */
         }
         if (osize > PY_SSIZE_T_MAX - incr) {
-            PyErr_SetString(PyExc_OverflowError,
-                            "string is too long to generate repr");
-            return NULL;
+            goto overflow;
         }
         osize += incr;
     }
@@ -13238,13 +13254,16 @@ unicode_repr(PyObject *unicode)
     Py_UCS4 quote = '\'';
     int changed = (osize != isize);
     if (squote) {
-        changed = 1;
-        if (dquote)
+        if (dquote) {
             /* Both squote and dquote present. Use squote,
                and escape them */
             osize += squote;
-        else
+            changed = 1;
+        }
+        else {
+            /* Only squote: use dquote, nothing to escape */
             quote = '"';
+        }
     }
     osize += 2;   /* quotes */
 
@@ -13279,6 +13298,11 @@ unicode_repr(PyObject *unicode)
 
     assert(_PyUnicode_CheckConsistency(repr, 1));
     return repr;
+
+overflow:
+    PyErr_SetString(PyExc_OverflowError,
+                    "string is too long to generate repr");
+    return NULL;
 }
 
 /*[clinic input]
