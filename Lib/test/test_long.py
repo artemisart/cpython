@@ -1433,7 +1433,6 @@ class LongTest(unittest.TestCase):
         self.assertEqual((0).to_bytes(1, SubStr('big')), b'\x00')
         self.assertEqual((0).to_bytes(0, SubStr('little')), b'')
 
-    @support.skip_if_pgo_task
     def test_to_bytes_blocks(self):
         # to_bytes() stores 15 bytes per 4 digits: check lengths around
         # the groups, with and without room to spare, against a byte loop.
@@ -1456,7 +1455,6 @@ class LongTest(unittest.TestCase):
                             self.assertEqual(
                                 int.from_bytes(x.to_bytes(n, order), order), x)
 
-    @support.skip_if_pgo_task
     def test_from_bytes_blocks(self):
         # from_bytes() reads 15 bytes per 4 digits: check lengths around
         # the groups against a byte loop, with leading zeros and signed.
@@ -1789,7 +1787,6 @@ class LongTest(unittest.TestCase):
         x2 = (MASK//2 + 1) * (MASK+1)
         self.assertEqual(x + x2, MASK * (MASK + 1))
 
-    @support.skip_if_pgo_task
     def test_long_add_sub_blocks(self):
         # x_add() and x_sub() work on blocks of digits: check lengths
         # around the block size, carries and borrows that run through

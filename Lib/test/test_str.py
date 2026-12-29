@@ -199,7 +199,6 @@ class StrTest(string_tests.StringLikeTest,
         self.assertTypedEqual(repr(WithRepr(StrSubclass('<\U0001f40d>'))), '<\U0001f40d>')
         self.assertRaises(TypeError, repr, WithRepr(b'byte-repr'))
 
-    @support.skip_if_pgo_task
     def test_repr_ascii_blocks(self):
         # repr() counts ASCII characters in blocks: put each ASCII character
         # at several positions around the block sizes.
@@ -224,7 +223,6 @@ class StrTest(string_tests.StringLikeTest,
         s += '"'
         self.assertEqual(repr(s), "'" + s.replace("'", "\\'") + "'")
 
-    @support.skip_if_pgo_task
     def test_splitlines_blocks(self):
         # splitlines() skips text in blocks: put each line break at several
         # positions around the block size, for every character width.
@@ -938,7 +936,6 @@ class StrTest(string_tests.StringLikeTest,
         self.assertFalse("©".isidentifier())
         self.assertFalse("0".isidentifier())
 
-    @support.skip_if_pgo_task
     def test_ascii_predicates_blocks(self):
         # Long ASCII strings are checked in blocks: put each interesting
         # character at several positions, with lengths around the block size.
@@ -969,7 +966,6 @@ class StrTest(string_tests.StringLikeTest,
                         self.assertIs(text.isupper(),
                                       has_upper and not has_lower, text)
 
-    @support.skip_if_pgo_task
     def test_swapcase_ascii_blocks(self):
         for n in (1, 2, 31, 32, 33, 63, 64, 65, 100, 129):
             for i in sorted({0, 1, 63, 64, n - 2, n - 1}):

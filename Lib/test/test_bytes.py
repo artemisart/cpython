@@ -529,7 +529,6 @@ class BaseBytesTest:
         with self.assertRaises(ValueError):
             self.type2test.fromhex(a)
 
-    @support.skip_if_pgo_task
     def test_ctype_predicates_blocks(self):
         # Long inputs are checked in blocks: use lengths around the block
         # size and put each interesting byte at each position.
@@ -562,7 +561,6 @@ class BaseBytesTest:
                             self.assertIs(getattr(data, name)(), expected,
                                           (name, bytes(data)))
 
-    @support.skip_if_pgo_task
     def test_swapcase_blocks(self):
         # Long inputs are converted in blocks: check each byte value at
         # several positions, with lengths around the block size.
@@ -2642,7 +2640,6 @@ class AssortedBytesTest(unittest.TestCase):
         self.assertEqual(f(ByteArraySubclass.Nested(b"abc")), "Nested(b'abc')")
         self.assertEqual(f(ByteArraySubclass.Ŭñıçöđë(b"abc")), "Ŭñıçöđë(b'abc')")
 
-    @support.skip_if_pgo_task
     def test_repr_blocks(self):
         # repr() counts the bytes in blocks: put each byte value at several
         # positions around the block sizes.
