@@ -224,6 +224,7 @@ class StrTest(string_tests.StringLikeTest,
         s += '"'
         self.assertEqual(repr(s), "'" + s.replace("'", "\\'") + "'")
 
+    @support.skip_if_pgo_task
     def test_splitlines_blocks(self):
         # splitlines() skips text in blocks: put each line break at several
         # positions around the block size, for every character width.
