@@ -158,12 +158,13 @@ long_normalize(PyLongObject *v)
 
 /* The ints freelist holds blocks of sizeof(PyLongObject) bytes: the padding
    after ob_digit[0] can have space for more than one digit.  The ints64
-   freelist holds blocks with room for any 64-bit value. */
+   freelist holds blocks with room for the product of any two 64-bit
+   values. */
 #define INTS_FREELIST_DIGITS \
     ((Py_ssize_t)((sizeof(PyLongObject) - \
                    offsetof(PyLongObject, long_value.ob_digit)) / sizeof(digit)))
 #define INTS64_FREELIST_DIGITS \
-    ((Py_ssize_t)((64 + PyLong_SHIFT - 1) / PyLong_SHIFT))
+    ((Py_ssize_t)((128 + PyLong_SHIFT - 1) / PyLong_SHIFT))
 
 static PyLongObject *
 long_alloc(Py_ssize_t size)
@@ -292,26 +293,30 @@ _PyLong_FromMedium(sdigit x)
     return (PyObject*)v;
 }
 
-static PyObject *
+/* Not inlined, to keep the functions that create smaller ints small. */
+static Py_NO_INLINE PyObject *
 _PyLong_FromLarge(stwodigits ival)
 {
-    twodigits abs_ival;
-    int sign;
     assert(!is_medium_int(ival));
 
-    if (ival < 0) {
-        /* negate: can't write this as abs_ival = -ival since that
-           invokes undefined behaviour when ival is LONG_MIN */
-        abs_ival = 0U-(twodigits)ival;
-        sign = -1;
-    }
-    else {
-        abs_ival = (twodigits)ival;
-        sign = 1;
-    }
+    /* The sign is hard to predict, so don't branch on it.  Can't write
+       abs_ival = -ival, since that invokes undefined behaviour when ival
+       is the smallest stwodigits. */
+    twodigits is_negative = (twodigits)ival >> (8 * sizeof(twodigits) - 1);
+    twodigits abs_ival = ((twodigits)ival ^ (0U - is_negative)) + is_negative;
+    int sign = 1 - 2 * (int)is_negative;
     /* Must be at least two digits */
     assert(abs_ival >> PyLong_SHIFT != 0);
     twodigits t = abs_ival >> (PyLong_SHIFT * 2);
+    if (t == 0) {
+        PyLongObject *v = long_alloc(2);
+        if (v != NULL) {
+            _PyLong_SetSignAndDigitCount(v, sign, 2);
+            v->long_value.ob_digit[0] = (digit)(abs_ival & PyLong_MASK);
+            v->long_value.ob_digit[1] = (digit)(abs_ival >> PyLong_SHIFT);
+        }
+        return (PyObject *)v;
+    }
     Py_ssize_t ndigits = 2;
     while (t) {
         ++ndigits;
@@ -343,6 +348,156 @@ _PyLong_FromSTwoDigits(stwodigits x)
         return (PyLongObject*)_PyLong_FromMedium((sdigit)x);
     }
     return (PyLongObject*)_PyLong_FromLarge(x);
+}
+
+/* Fast paths for ints that fit in a few machine words.
+
+   stwodigits holds the value of any int of up to two digits.  "wide" holds
+   the value of any int of up to WIDE_DIGITS digits.  Both types also hold the
+   sum and the difference of two such values. */
+
+#if _PyLong_HAVE_INT128
+#  define WIDE_DIGITS 3
+#  define WIDE_IS_INT128 1
+typedef __int128_t wide;
+typedef __uint128_t uwide;
+#else
+#  define WIDE_DIGITS 2
+#  define WIDE_IS_INT128 0
+typedef stwodigits wide;
+typedef twodigits uwide;
+#endif
+
+#define WIDE_BITS ((int)(8 * sizeof(wide)))
+
+/* Do a and b have at most n digits? */
+static inline int
+both_have_max_digits(const PyLongObject *a, const PyLongObject *b, Py_ssize_t n)
+{
+    uintptr_t limit = (uintptr_t)(n + 1) << NON_SIZE_BITS;
+    if (((n + 1) & n) == 0) {
+        return (a->long_value.lv_tag | b->long_value.lv_tag) < limit;
+    }
+    return a->long_value.lv_tag < limit && b->long_value.lv_tag < limit;
+}
+
+/* The value of an int of up to two digits. */
+static inline stwodigits
+two_digit_value(const PyLongObject *v)
+{
+    assert(_PyLong_DigitCount(v) <= 2);
+    twodigits x = v->long_value.ob_digit[0];
+    if (_PyLong_DigitCount(v) == 2) {
+        x |= (twodigits)v->long_value.ob_digit[1] << PyLong_SHIFT;
+    }
+    stwodigits sign = 1 - (stwodigits)(v->long_value.lv_tag & SIGN_MASK);
+    return sign * (stwodigits)x;
+}
+
+/* The value of an int of up to WIDE_DIGITS digits. */
+static inline wide
+wide_value(const PyLongObject *v)
+{
+    assert(_PyLong_DigitCount(v) <= WIDE_DIGITS);
+#if WIDE_DIGITS > 2
+    if (_PyLong_DigitCount(v) > 2) {
+        const digit *d = v->long_value.ob_digit;
+        uwide x = (((twodigits)d[1] << PyLong_SHIFT) | d[0])
+                  | ((uwide)d[2] << (2 * PyLong_SHIFT));
+        return _PyLong_IsNegative(v) ? -(wide)x : (wide)x;
+    }
+#endif
+    return two_digit_value(v);
+}
+
+/* Create an int from its sign and its absolute value. */
+static Py_NO_INLINE PyLongObject *
+long_from_sign_and_uwide(int negative, uwide x)
+{
+    if (x <= (uwide)PY_SSIZE_T_MAX && x >> (PyLong_SHIFT * 2) == 0) {
+        stwodigits ival = (stwodigits)x;
+        return _PyLong_FromSTwoDigits(negative ? -ival : ival);
+    }
+#if WIDE_IS_INT128
+    const uint64_t mask = ((uint64_t)1 << (2 * PyLong_SHIFT)) - 1;
+    uint64_t low = (uint64_t)x & mask;                          /* 2 digits */
+    uint64_t middle = (uint64_t)(x >> (2 * PyLong_SHIFT)) & mask; /* 2 digits */
+    digit high = (digit)(x >> (4 * PyLong_SHIFT));
+    Py_ssize_t ndigits = high ? 5 : middle >> PyLong_SHIFT ? 4 : 3;
+    PyLongObject *v = long_alloc(ndigits);
+    if (v != NULL) {
+        digit *d = v->long_value.ob_digit;
+        _PyLong_SetSignAndDigitCount(v, negative ? -1 : 1, ndigits);
+        d[0] = (digit)(low & PyLong_MASK);
+        d[1] = (digit)(low >> PyLong_SHIFT);
+        d[2] = (digit)(middle & PyLong_MASK);
+        if (ndigits > 3) {
+            d[3] = (digit)(middle >> PyLong_SHIFT);
+        }
+        if (ndigits > 4) {
+            d[4] = high;
+        }
+    }
+#else
+    Py_ssize_t ndigits = 3;
+    uwide t = x >> (PyLong_SHIFT * 2) >> PyLong_SHIFT;
+    while (t) {
+        ++ndigits;
+        t >>= PyLong_SHIFT;
+    }
+    PyLongObject *v = long_alloc(ndigits);
+    if (v != NULL) {
+        _PyLong_SetSignAndDigitCount(v, negative ? -1 : 1, ndigits);
+        for (Py_ssize_t i = 0; i < ndigits; i++) {
+            v->long_value.ob_digit[i] = (digit)x & PyLong_MASK;
+            x >>= PyLong_SHIFT;
+        }
+    }
+#endif
+    return v;
+}
+
+static inline PyLongObject *
+long_from_sign_and_word(int negative, uint64_t x)
+{
+    if (x >> (PyLong_SHIFT * 2) == 0) {
+        return _PyLong_FromSTwoDigits(negative ? -(stwodigits)x : (stwodigits)x);
+    }
+    return long_from_sign_and_uwide(negative, x);
+}
+
+static inline PyLongObject *
+long_from_wide(wide x)
+{
+    if (x == (wide)(stwodigits)x) {
+        return _PyLong_FromSTwoDigits((stwodigits)x);
+    }
+    return long_from_sign_and_uwide(x < 0, x < 0 ? 0U - (uwide)x : (uwide)x);
+}
+
+/* If the absolute value of v fits in 64 bits (if there is a 128-bit type) or
+   in two digits (if not), store it in *result and return 1. */
+static inline int
+long_as_word(const PyLongObject *v, uint64_t *result)
+{
+    const digit *d = v->long_value.ob_digit;
+    Py_ssize_t size = _PyLong_DigitCount(v);
+    if (size == 2) {
+        *result = ((uint64_t)d[1] << PyLong_SHIFT) | d[0];
+        return 1;
+    }
+    if (size <= 1) {
+        *result = size ? d[0] : 0;
+        return 1;
+    }
+#if WIDE_IS_INT128
+    if (size == 3 && d[2] >> (64 - 2 * PyLong_SHIFT) == 0) {
+        *result = ((uint64_t)d[2] << (2 * PyLong_SHIFT))
+                  | ((uint64_t)d[1] << PyLong_SHIFT) | d[0];
+        return 1;
+    }
+#endif
+    return 0;
 }
 
 /* Create a new medium int object from a medium int.
@@ -399,6 +554,9 @@ _PyLong_Negate(PyLongObject **x_p)
         if (-(INT_TYPE)PyLong_MASK <= (ival) && (ival) <= (INT_TYPE)PyLong_MASK) {  \
             return _PyLong_FromMedium((sdigit)(ival));                              \
         }                                                                           \
+        if (sizeof(INT_TYPE) <= sizeof(stwodigits)) {                               \
+            return _PyLong_FromLarge((stwodigits)(ival));                           \
+        }                                                                           \
         UINT_TYPE abs_ival = (ival) < 0 ? 0U-(UINT_TYPE)(ival) : (UINT_TYPE)(ival); \
         /* Do shift in two steps to avoid possible undefined behavior. */           \
         UINT_TYPE t = abs_ival >> PyLong_SHIFT >> PyLong_SHIFT;                     \
@@ -440,6 +598,9 @@ PyLong_FromLong(long ival)
         } \
         if ((ival) <= PyLong_MASK) { \
             return _PyLong_FromMedium((sdigit)(ival)); \
+        } \
+        if (WIDE_IS_INT128) { \
+            return (PyObject *)long_from_sign_and_uwide(0, (ival)); \
         } \
         /* Do shift in two steps to avoid possible undefined behavior. */ \
         INT_TYPE t = (ival) >> PyLong_SHIFT >> PyLong_SHIFT; \
@@ -1034,6 +1195,32 @@ _PyLong_FromByteArray(const unsigned char* bytes, size_t n,
     if (n == 0)
         return PyLong_FromLong(0L);
 
+    if (n <= 8) {
+        uint64_t x = 0;
+        if (n == 8) {
+            memcpy(&x, bytes, 8);
+            if (little_endian != PY_LITTLE_ENDIAN) {
+                x = _Py_bswap64(x);
+            }
+        }
+        else if (little_endian) {
+            for (size_t i = n; i-- > 0; ) {
+                x = (x << 8) | bytes[i];
+            }
+        }
+        else {
+            for (size_t i = 0; i < n; i++) {
+                x = (x << 8) | bytes[i];
+            }
+        }
+        if (is_signed) {
+            int unused_bits = 64 - 8 * (int)n;
+            return PyLong_FromInt64(Py_ARITHMETIC_RIGHT_SHIFT(
+                int64_t, (int64_t)(x << unused_bits), unused_bits));
+        }
+        return PyLong_FromUInt64(x);
+    }
+
     if (little_endian) {
         pstartbyte = bytes;
         pendbyte = bytes + n - 1;
@@ -1159,6 +1346,30 @@ _PyLong_AsByteArray(PyLongObject* v,
     }
     else {
         do_twos_comp = 0;
+    }
+
+    uint64_t word;
+    if (0 < n && n <= 8 && long_as_word(v, &word)) {
+        /* The largest absolute value that fits in n bytes */
+        uint64_t max = UINT64_MAX >> (64 - 8 * n + (is_signed != 0));
+        if (word <= max + do_twos_comp) {
+            if (do_twos_comp) {
+                word = 0U - word;
+            }
+            if (n == 8) {
+                if (little_endian != PY_LITTLE_ENDIAN) {
+                    word = _Py_bswap64(word);
+                }
+                memcpy(bytes, &word, 8);
+            }
+            else {
+                for (size_t k = 0; k < n; k++) {
+                    bytes[little_endian ? k : n - 1 - k] = (unsigned char)word;
+                    word >>= 8;
+                }
+            }
+            return 0;
+        }
     }
 
     if (little_endian) {
@@ -1599,6 +1810,32 @@ PyLong_FromSsize_t(Py_ssize_t ival)
     PYLONG_FROM_INT(size_t, Py_ssize_t, ival);
 }
 
+/* The rest of PyLong_AsLongLong() and PyLong_AsUnsignedLongLong(), for ints
+   that are not compact.  Return -1 and set an error if overflow occurs. */
+static Py_NO_INLINE int
+large_as_longlong(PyLongObject *v, long long *result)
+{
+    uint64_t abs_v;
+    if (long_as_word(v, &abs_v) && abs_v <= (uint64_t)LLONG_MAX) {
+        *result = _PyLong_IsNegative(v) ? -(long long)abs_v : (long long)abs_v;
+        return 0;
+    }
+    return _PyLong_AsByteArray(v, (unsigned char *)result,
+                               SIZEOF_LONG_LONG, PY_LITTLE_ENDIAN, 1, 1);
+}
+
+static Py_NO_INLINE int
+large_as_ulonglong(PyLongObject *v, unsigned long long *result)
+{
+    uint64_t abs_v;
+    if (!_PyLong_IsNegative(v) && long_as_word(v, &abs_v)) {
+        *result = abs_v;
+        return 0;
+    }
+    return _PyLong_AsByteArray(v, (unsigned char *)result,
+                               SIZEOF_LONG_LONG, PY_LITTLE_ENDIAN, 0, 1);
+}
+
 /* Get a C long long int from an int object or any object that has an
    __index__ method.  Return -1 and set an error if overflow occurs. */
 
@@ -1630,8 +1867,7 @@ PyLong_AsLongLong(PyObject *vv)
         bytes = _PyLong_CompactValue(v);
     }
     else {
-        res = _PyLong_AsByteArray((PyLongObject *)v, (unsigned char *)&bytes,
-                                  SIZEOF_LONG_LONG, PY_LITTLE_ENDIAN, 1, 1);
+        res = large_as_longlong(v, &bytes);
     }
     if (do_decref) {
         Py_DECREF(v);
@@ -1680,8 +1916,7 @@ PyLong_AsUnsignedLongLong(PyObject *vv)
 #endif
     }
     else {
-        res = _PyLong_AsByteArray((PyLongObject *)vv, (unsigned char *)&bytes,
-                              SIZEOF_LONG_LONG, PY_LITTLE_ENDIAN, 0, 1);
+        res = large_as_ulonglong(v, &bytes);
     }
 
     /* Plan 9 can't handle long long in ? : expressions */
@@ -3736,6 +3971,12 @@ PyLong_AsDouble(PyObject *v)
         */
         return (double)medium_value((PyLongObject *)v);
     }
+    uint64_t abs_v;
+    if (long_as_word((PyLongObject *)v, &abs_v)) {
+        /* The conversion rounds half to even, like _PyLong_Frexp(). */
+        double d = (double)abs_v;
+        return _PyLong_IsNegative((PyLongObject *)v) ? -d : d;
+    }
     x = _PyLong_Frexp((PyLongObject *)v, &exponent);
     assert(exponent >= 0);
     assert(!PyErr_Occurred());
@@ -3759,6 +4000,11 @@ long_compare(PyLongObject *a, PyLongObject *b)
     if (_PyLong_BothAreCompact(a, b)) {
         return _PyLong_CompactValue(a) - _PyLong_CompactValue(b);
     }
+#if SIZEOF_SIZE_T * 8 > 2 * PyLong_SHIFT + 1
+    if (both_have_max_digits(a, b, 2)) {
+        return (Py_ssize_t)(two_digit_value(a) - two_digit_value(b));
+    }
+#endif
     Py_ssize_t sign = _PyLong_SignedDigitCount(a) - _PyLong_SignedDigitCount(b);
     if (sign == 0) {
         Py_ssize_t i = _PyLong_DigitCount(a);
@@ -4017,6 +4263,14 @@ long_add(PyLongObject *a, PyLongObject *b)
         stwodigits z = medium_value(a) + medium_value(b);
         return _PyLong_FromSTwoDigits(z);
     }
+    if (both_have_max_digits(a, b, 2)) {
+        return _PyLong_FromSTwoDigits(two_digit_value(a) + two_digit_value(b));
+    }
+#if WIDE_DIGITS > 2
+    if (both_have_max_digits(a, b, WIDE_DIGITS)) {
+        return long_from_wide(wide_value(a) + wide_value(b));
+    }
+#endif
 
     PyLongObject *z;
     if (_PyLong_IsNegative(a)) {
@@ -4065,6 +4319,14 @@ long_sub(PyLongObject *a, PyLongObject *b)
     if (_PyLong_BothAreCompact(a, b)) {
         return _PyLong_FromSTwoDigits(medium_value(a) - medium_value(b));
     }
+    if (both_have_max_digits(a, b, 2)) {
+        return _PyLong_FromSTwoDigits(two_digit_value(a) - two_digit_value(b));
+    }
+#if WIDE_DIGITS > 2
+    if (both_have_max_digits(a, b, WIDE_DIGITS)) {
+        return long_from_wide(wide_value(a) - wide_value(b));
+    }
+#endif
 
     PyLongObject *z;
     if (_PyLong_IsNegative(a)) {
@@ -4533,6 +4795,14 @@ long_mul(PyLongObject *a, PyLongObject *b)
         return _PyLong_FromSTwoDigits(v);
     }
 
+#if WIDE_IS_INT128
+    uint64_t abs_a, abs_b;
+    if (long_as_word(a, &abs_a) && long_as_word(b, &abs_b)) {
+        return long_from_sign_and_uwide(!_PyLong_SameSign(a, b),
+                                        (uwide)abs_a * abs_b);
+    }
+#endif
+
     PyLongObject *z = k_mul(a, b);
     /* Negate if exactly one of the inputs is negative. */
     if (!_PyLong_SameSign(a, b) && z) {
@@ -4600,6 +4870,31 @@ fast_floor_div(PyLongObject *a, PyLongObject *b)
     }
 
     return PyLong_FromLong(div);
+}
+
+/* a // b and a % b for ints that long_as_word() accepts, b != 0. */
+
+static inline PyLongObject *
+word_floor_div(PyLongObject *a, uint64_t abs_a, PyLongObject *b, uint64_t abs_b)
+{
+    assert(abs_b != 0);
+    uint64_t div = abs_a / abs_b;
+    if (_PyLong_IsNegative(a) == _PyLong_IsNegative(b)) {
+        return long_from_sign_and_word(0, div);
+    }
+    /* Round down.  This can't overflow: abs_b > 1 if there is a remainder. */
+    return long_from_sign_and_word(1, div + (div * abs_b != abs_a));
+}
+
+static inline PyLongObject *
+word_mod(PyLongObject *a, uint64_t abs_a, PyLongObject *b, uint64_t abs_b)
+{
+    assert(abs_b != 0);
+    uint64_t mod = abs_a % abs_b;
+    if (mod != 0 && _PyLong_IsNegative(a) != _PyLong_IsNegative(b)) {
+        mod = abs_b - mod;
+    }
+    return long_from_sign_and_word(_PyLong_IsNegative(b), mod);
 }
 
 #ifdef WITH_PYLONG_MODULE
@@ -4693,6 +4988,28 @@ l_divmod(PyLongObject *v, PyLongObject *w,
         }
         return 0;
     }
+    uint64_t abs_v, abs_w;
+    if (long_as_word(v, &abs_v) && long_as_word(w, &abs_w) && abs_w != 0) {
+        div = NULL;
+        if (pdiv != NULL) {
+            div = word_floor_div(v, abs_v, w, abs_w);
+            if (div == NULL) {
+                return -1;
+            }
+        }
+        if (pmod != NULL) {
+            mod = word_mod(v, abs_v, w, abs_w);
+            if (mod == NULL) {
+                Py_XDECREF(div);
+                return -1;
+            }
+            *pmod = mod;
+        }
+        if (pdiv != NULL) {
+            *pdiv = div;
+        }
+        return 0;
+    }
 #if WITH_PYLONG_MODULE
     Py_ssize_t size_v = _PyLong_DigitCount(v); /* digits in numerator */
     Py_ssize_t size_w = _PyLong_DigitCount(w); /* digits in denominator */
@@ -4752,6 +5069,29 @@ l_mod(PyLongObject *v, PyLongObject *w, PyLongObject **pmod)
         *pmod = (PyLongObject *)fast_mod(v, w);
         return -(*pmod == NULL);
     }
+    uint64_t abs_v, abs_w;
+    if (long_as_word(w, &abs_w) && abs_w != 0) {
+        if (long_as_word(v, &abs_v)) {
+            *pmod = word_mod(v, abs_v, w, abs_w);
+            return -(*pmod == NULL);
+        }
+#if WIDE_IS_INT128
+        /* Products of two ints of up to 60 bits, as in x * y % w. */
+        if (_PyLong_DigitCount(v) <= 4) {
+            const digit *d = v->long_value.ob_digit;
+            uwide x = 0;
+            for (Py_ssize_t i = _PyLong_DigitCount(v); --i >= 0; ) {
+                x = (x << PyLong_SHIFT) | d[i];
+            }
+            uint64_t rem = (uint64_t)(x % abs_w);
+            if (rem != 0 && _PyLong_IsNegative(v) != _PyLong_IsNegative(w)) {
+                rem = abs_w - rem;
+            }
+            *pmod = long_from_sign_and_word(_PyLong_IsNegative(w), rem);
+            return -(*pmod == NULL);
+        }
+#endif
+    }
 #if WITH_PYLONG_MODULE
     Py_ssize_t size_v = _PyLong_DigitCount(v); /* digits in numerator */
     Py_ssize_t size_w = _PyLong_DigitCount(w); /* digits in denominator */
@@ -4783,6 +5123,11 @@ large_floor_div(PyLongObject *a, PyLongObject *b)
     Py_ssize_t size_a = _PyLong_DigitCount(a);
     Py_ssize_t size_b = _PyLong_DigitCount(b);
     PyLongObject *div;
+    uint64_t abs_a, abs_b;
+
+    if (long_as_word(a, &abs_a) && long_as_word(b, &abs_b) && abs_b != 0) {
+        return (PyObject *)word_floor_div(a, abs_a, b, abs_b);
+    }
 
     if (size_a >= 2 && (size_b == size_a || size_b == size_a - 1)) {
         /* Try to find the quotient with a single division of the leading
@@ -5057,6 +5402,22 @@ long_true_divide(PyObject *v, PyObject *w)
         goto success;
     }
 
+#if WIDE_IS_INT128 && DBL_MANT_DIG == 53
+    uint64_t abs_a, abs_b;
+    if (long_as_word(a, &abs_a) && long_as_word(b, &abs_b)) {
+        /* Compute a quotient of 63 or 64 bits, and set its lowest bit if it is
+           not exact.  Rounding that to a double rounds a/b correctly. */
+        int shift_a = __builtin_clzll(abs_a);
+        int shift_b = __builtin_clzll(abs_b);
+        uwide n = (uwide)(abs_a << shift_a) << 63;
+        uint64_t d = abs_b << shift_b;
+        uint64_t q = (uint64_t)(n / d);
+        q |= (n != (uwide)q * d);
+        result = ldexp((double)q, shift_b - shift_a - 63);
+        goto success;
+    }
+#endif
+
     /* Catch obvious cases of underflow and overflow */
     diff = a_size - b_size;
     if (diff > PY_SSIZE_T_MAX/PyLong_SHIFT - 1)
@@ -5285,6 +5646,65 @@ long_invmod(PyLongObject *a, PyLongObject *n)
 }
 
 
+#if WIDE_IS_INT128
+/* pow(a, b, c) for b >= 0, and c > 0 or c == NULL (no modulus).
+   Return 0 if it can't be computed here with 128-bit arithmetic, and else 1
+   with the result in *z, which is NULL with an exception set on failure. */
+static int
+word_pow(PyLongObject *a, PyLongObject *b, PyLongObject *c, PyObject **z)
+{
+    uint64_t base, exp, mod;
+    if (!long_as_word(a, &base) || !long_as_word(b, &exp)) {
+        return 0;
+    }
+    if (c != NULL) {
+        if (_PyLong_IsNegative(a) || !long_as_word(c, &mod)) {
+            return 0;
+        }
+        uint64_t result = 1;
+        base %= mod;
+        result %= mod;
+        for (; exp != 0; exp >>= 1) {
+            if (exp & 1) {
+                result = (uint64_t)((uwide)result * base % mod);
+            }
+            base = (uint64_t)((uwide)base * base % mod);
+        }
+        *z = (PyObject *)long_from_sign_and_uwide(0, result);
+        return 1;
+    }
+
+    int negative = _PyLong_IsNegative(a) && (exp & 1);
+    if (base <= 1 && exp > 1) {
+        exp = 1;
+    }
+    /* The result is x * y**exp.  Both factors must fit in 64 bits before
+       each multiplication, so that the product fits in 128 bits. */
+    uwide x = 1, y = base;
+    while (exp != 0) {
+        if (exp & 1) {
+            if (x >> 64 || y >> 64) {
+                if (x == 1 && exp == 1) {
+                    x = y;
+                    break;
+                }
+                return 0;
+            }
+            x *= y;
+        }
+        exp >>= 1;
+        if (exp != 0) {
+            if (y >> 64) {
+                return 0;
+            }
+            y *= y;
+        }
+    }
+    *z = (PyObject *)long_from_sign_and_uwide(negative, x);
+    return 1;
+}
+#endif
+
 /* pow(v, w, x) */
 static PyObject *
 long_pow(PyObject *v, PyObject *w, PyObject *x)
@@ -5310,6 +5730,18 @@ long_pow(PyObject *v, PyObject *w, PyObject *x)
 
     /* a, b, c = v, w, x */
     CHECK_BINOP(v, w);
+#if WIDE_IS_INT128
+    if (!_PyLong_IsNegative((PyLongObject *)w)
+        && (x == Py_None
+            || (PyLong_Check(x) && _PyLong_IsPositive((PyLongObject *)x))))
+    {
+        PyObject *result;
+        if (word_pow((PyLongObject *)v, (PyLongObject *)w,
+                     x == Py_None ? NULL : (PyLongObject *)x, &result)) {
+            return result;
+        }
+    }
+#endif
     a = (PyLongObject*)Py_NewRef(v);
     b = (PyLongObject*)Py_NewRef(w);
     if (PyLong_Check(x)) {
@@ -5575,6 +6007,9 @@ long_invert(PyObject *self)
     /* Implement ~x as -(x+1) */
     if (_PyLong_IsCompact(v))
         return (PyObject*)_PyLong_FromSTwoDigits(~medium_value(v));
+    if (_PyLong_DigitCount(v) <= WIDE_DIGITS) {
+        return (PyObject *)long_from_wide(~wide_value(v));
+    }
 
     PyLongObject *x = long_add(v, (PyLongObject *)_PyLong_GetOne());
     if (x == NULL)
@@ -5590,6 +6025,9 @@ long_neg(PyLongObject *v)
 {
     if (_PyLong_IsCompact(v)) {
         return _PyLong_FromSTwoDigits(-medium_value(v));
+    }
+    if (_PyLong_DigitCount(v) == 2) {
+        return _PyLong_FromSTwoDigits(-two_digit_value(v));
     }
 
     PyLongObject *z = (PyLongObject *)_PyLong_Copy(v);
@@ -5650,6 +6088,21 @@ long_rshift1(PyLongObject *a, Py_ssize_t wordshift, digit remshift)
         shift = wordshift == 0 ? remshift : PyLong_SHIFT;
         x = m < 0 ? ~(~m >> shift) : m >> shift;
         return (PyObject*)_PyLong_FromSTwoDigits(x);
+    }
+    if (_PyLong_DigitCount(a) <= WIDE_DIGITS) {
+        /* A shift by WIDE_DIGITS digits or more shifts all the bits out. */
+        int shift = wordshift < WIDE_DIGITS
+                    ? (int)wordshift * PyLong_SHIFT + (int)remshift
+                    : WIDE_DIGITS * PyLong_SHIFT;
+        if (_PyLong_DigitCount(a) == 2) {
+            stwodigits x = two_digit_value(a);
+            shift = Py_MIN(shift, 2 * PyLong_SHIFT);
+            return (PyObject *)_PyLong_FromSTwoDigits(
+                Py_ARITHMETIC_RIGHT_SHIFT(stwodigits, x, shift));
+        }
+        wide x = wide_value(a);
+        return (PyObject *)long_from_wide(
+            Py_ARITHMETIC_RIGHT_SHIFT(wide, x, shift));
     }
 
     a_negative = _PyLong_IsNegative(a);
@@ -5730,7 +6183,10 @@ long_rshift(PyObject *a, PyObject *b)
     if (_PyLong_IsZero((PyLongObject *)a)) {
         return PyLong_FromLong(0);
     }
-    if (PyLong_AsInt64(b, &shiftby) < 0) {
+    if (_PyLong_IsCompact((PyLongObject *)b)) {
+        shiftby = _PyLong_CompactValue((PyLongObject *)b);
+    }
+    else if (PyLong_AsInt64(b, &shiftby) < 0) {
         if (!PyErr_ExceptionMatches(PyExc_OverflowError)) {
             return NULL;
         }
@@ -5787,6 +6243,15 @@ long_lshift1(PyLongObject *a, Py_ssize_t wordshift, digit remshift)
     }
 
     oldsize = _PyLong_DigitCount(a);
+    /* The result has at most oldsize + wordshift + 1 digits.  Check that they
+       fit in a wide, with one bit to spare for the sign. */
+    if (oldsize + wordshift + 1 <= (WIDE_BITS - 1) / PyLong_SHIFT
+        && oldsize <= WIDE_DIGITS)
+    {
+        int shift = (int)wordshift * PyLong_SHIFT + (int)remshift;
+        return (PyObject *)long_from_wide(
+            (wide)((uwide)wide_value(a) << shift));
+    }
     newsize = oldsize + wordshift;
     if (remshift)
         ++newsize;
@@ -5830,7 +6295,10 @@ long_lshift_method(PyObject *aa, PyObject *bb)
     }
 
     int64_t shiftby;
-    if (PyLong_AsInt64(bb, &shiftby) < 0) {
+    if (_PyLong_IsCompact(b)) {
+        shiftby = _PyLong_CompactValue(b);
+    }
+    else if (PyLong_AsInt64(bb, &shiftby) < 0) {
         if (PyErr_ExceptionMatches(PyExc_OverflowError)) {
             PyErr_SetString(PyExc_OverflowError,
                             "too many digits in integer");
@@ -5891,6 +6359,23 @@ v_complement(digit *z, digit *a, Py_ssize_t m)
     for (++i; i < m; ++i) {
         z[i] = a[i] ^ PyLong_MASK;
     }
+}
+
+/* The value of the WIDE_DIGITS lowest digits of |v|, with the sign of v.
+   Its lowest WIDE_DIGITS * PyLong_SHIFT bits, in two's complement, are those
+   of v. */
+static inline wide
+wide_low_digits(const PyLongObject *v)
+{
+    const digit *d = v->long_value.ob_digit;
+    if (_PyLong_DigitCount(v) <= WIDE_DIGITS) {
+        return wide_value(v);
+    }
+    uwide x = ((twodigits)d[1] << PyLong_SHIFT) | d[0];
+#if WIDE_DIGITS > 2
+    x |= (uwide)d[2] << (2 * PyLong_SHIFT);
+#endif
+    return _PyLong_IsNegative(v) ? -(wide)x : (wide)x;
 }
 
 /* Bitwise and/xor/or operations */
@@ -6030,6 +6515,23 @@ long_and(PyObject *a, PyObject *b)
     if (_PyLong_IsCompact(x) && _PyLong_IsCompact(y)) {
         return (PyObject*)_PyLong_FromSTwoDigits(medium_value(x) & medium_value(y));
     }
+    if (both_have_max_digits(x, y, 2)) {
+        return (PyObject *)_PyLong_FromSTwoDigits(two_digit_value(x) & two_digit_value(y));
+    }
+#if WIDE_DIGITS > 2
+    if (both_have_max_digits(x, y, WIDE_DIGITS)) {
+        return (PyObject *)long_from_wide(wide_value(x) & wide_value(y));
+    }
+#endif
+    /* Masks: if y >= 0, x & y only depends on the digits of x that y has. */
+    if (_PyLong_DigitCount(x) < _PyLong_DigitCount(y)) {
+        PyLongObject *t = x;
+        x = y;
+        y = t;
+    }
+    if (_PyLong_DigitCount(y) <= WIDE_DIGITS && !_PyLong_IsNegative(y)) {
+        return (PyObject *)long_from_wide(wide_low_digits(x) & wide_value(y));
+    }
     return long_bitwise(x, '&', y);
 }
 
@@ -6042,6 +6544,14 @@ long_xor(PyObject *a, PyObject *b)
     if (_PyLong_IsCompact(x) && _PyLong_IsCompact(y)) {
         return (PyObject*)_PyLong_FromSTwoDigits(medium_value(x) ^ medium_value(y));
     }
+    if (both_have_max_digits(x, y, 2)) {
+        return (PyObject *)_PyLong_FromSTwoDigits(two_digit_value(x) ^ two_digit_value(y));
+    }
+#if WIDE_DIGITS > 2
+    if (both_have_max_digits(x, y, WIDE_DIGITS)) {
+        return (PyObject *)long_from_wide(wide_value(x) ^ wide_value(y));
+    }
+#endif
     return long_bitwise(x, '^', y);
 }
 
@@ -6054,6 +6564,14 @@ long_or(PyObject *a, PyObject *b)
     if (_PyLong_IsCompact(x) && _PyLong_IsCompact(y)) {
         return (PyObject*)_PyLong_FromSTwoDigits(medium_value(x) | medium_value(y));
     }
+    if (both_have_max_digits(x, y, 2)) {
+        return (PyObject *)_PyLong_FromSTwoDigits(two_digit_value(x) | two_digit_value(y));
+    }
+#if WIDE_DIGITS > 2
+    if (both_have_max_digits(x, y, WIDE_DIGITS)) {
+        return (PyObject *)long_from_wide(wide_value(x) | wide_value(y));
+    }
+#endif
     return long_bitwise(x, '|', y);
 }
 

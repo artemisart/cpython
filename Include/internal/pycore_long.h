@@ -117,6 +117,12 @@ PyAPI_FUNC(_PyStackRef) _PyCompactLong_Add(PyLongObject *left, PyLongObject *rig
 PyAPI_FUNC(_PyStackRef) _PyCompactLong_Multiply(PyLongObject *left, PyLongObject *right);
 PyAPI_FUNC(_PyStackRef) _PyCompactLong_Subtract(PyLongObject *left, PyLongObject *right);
 
+#if defined(HAVE_GCC_UINT128_T) && PYLONG_BITS_IN_DIGIT == 30
+#  define _PyLong_HAVE_INT128 1
+#else
+#  define _PyLong_HAVE_INT128 0
+#endif
+
 // Export for 'binascii' shared extension.
 PyAPI_DATA(unsigned char) _PyLong_DigitValue[256];
 

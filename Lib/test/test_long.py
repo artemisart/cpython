@@ -1225,6 +1225,103 @@ class LongTest(unittest.TestCase):
         self.assertIs(i - i, 0)
         self.assertIs(0 * i, 0)
 
+    @support.skip_if_pgo_task
+    def test_few_digits(self):
+        # Ints of a few digits have fast paths.  Check them against the same
+        # operations on operands which are too large for the fast paths.
+        values = set()
+        for bits in (0, 1, SHIFT, 2*SHIFT, 3*SHIFT, 4*SHIFT, 5*SHIFT,
+                     31, 32, 53, 54, 62, 63, 64, 127, 128):
+            for delta in (-2, -1, 0, 1, 2):
+                values.add((1 << bits) + delta)
+        for bits in range(4, 4*SHIFT, 7):
+            values.add(random.getrandbits(bits))
+        values |= {-x for x in values}
+        values = sorted(values)
+        k = 10 * SHIFT
+        for x in values:
+            X = x << k
+            with self.subTest(x=x):
+                self.assertEqual(X >> k, x)
+                self.assertEqual((-X) >> k, -x)
+                self.assertEqual((~X) >> k, ~x)
+                self.assertEqual(int(str(x)), x)
+                self.assertEqual(int(f'{x:_}'), x)
+                modulus = sys.hash_info.modulus
+                h = abs(x) % modulus * (1 if x >= 0 else -1)
+                self.assertEqual(hash(x), h if h != -1 else -2)
+                same = X >> k
+                self.assertIn(same, {x})
+                self.assertEqual({x: 'value'}[same], 'value')
+                # These have the same hash.
+                self.assertNotIn(x + modulus if x >= 0 else x - modulus, {x})
+                self.assertNotIn(x + modulus if x >= 0 else x - modulus, {x: 1})
+                self.assertEqual(float(x), float.fromhex(hex(x)))
+                self.assertEqual(x ** 2, x * x)
+                self.assertEqual(x ** 3, x * x * x)
+                for shift in (0, 1, SHIFT-1, SHIFT, SHIFT+1, 2*SHIFT,
+                              63, 64, 3*SHIFT, 100, 3*SHIFT + 31, 130):
+                    self.assertEqual(x << shift, x * 2**shift)
+                    self.assertEqual(x >> shift, X >> (shift + k))
+                    self.assertEqual(x >> shift, x // 2**shift)
+            for y in values:
+                Y = y << k
+                with self.subTest(x=x, y=y):
+                    self.assertEqual((X + Y) >> k, x + y)
+                    self.assertEqual((X - Y) >> k, x - y)
+                    self.assertEqual((X * Y) >> (2*k), x * y)
+                    self.assertEqual((X & Y) >> k, x & y)
+                    self.assertEqual((X | Y) >> k, x | y)
+                    self.assertEqual((X ^ Y) >> k, x ^ y)
+                    self.assertIs(X < Y, x < y)
+                    self.assertIs(X == Y, x == y)
+                    self.assertEqual(sorted([x, y]) == [x, y], X <= Y)
+                    self.assertIs(max(x, y), y if X < Y else x)
+                    self.assertIs((x, 0) >= (y, 0), X >= Y)
+                    self.assertIs(y in [X >> k], X == Y)
+                    if y:
+                        self.assertEqual(X // Y, x // y)
+                        self.assertEqual((X % Y) >> k, x % y)
+                        self.assertEqual(divmod(x, y), (x // y, x % y))
+                        self.assertEqual(X / Y, x / y)
+
+    @support.skip_if_pgo_task
+    def test_pow_few_digits(self):
+        def power(x, y, z=None):
+            result = 1
+            for bit in bin(y)[2:]:
+                result *= result
+                if bit == '1':
+                    result *= x
+                if z is not None:
+                    result %= z
+            return result if z is None else result % z
+
+        for x in (0, 1, 2, 3, 7, 10, 255, 2**16, 2**31, 2**32-1, 2**32,
+                  MASK, BASE, 2**63, 2**64-1, 2**64):
+            for sign in (1, -1):
+                for y in (0, 1, 2, 3, 4, 5, 8, 15, 16, 20, 31, 32, 33, 63, 64, 65):
+                    with self.subTest(x=sign*x, y=y):
+                        self.assertEqual((sign*x) ** y, power(sign*x, y))
+        for z in (1, 2, 97, MASK, BASE, 2**61-1, 2**64-59, 2**64-1, 2**64,
+                  -1, -97, -(2**61-1)):
+            for x in (0, 1, 2, 12345, 2**61-2, 2**64-1, 2**70, -1, -2**61):
+                for y in (0, 1, 2, 3, 65537, 2**61-3, 2**64-1):
+                    with self.subTest(x=x, y=y, z=z):
+                        self.assertEqual(pow(x, y, z), power(x, y, z))
+
+    def test_freed_ints_are_reused_safely(self):
+        # Ints of up to 64 bits are allocated from freelists.  Mix sizes,
+        # so that blocks are reused for ints with another number of digits.
+        sizes = [1, SHIFT, SHIFT+1, 2*SHIFT, 2*SHIFT+1, 64, 3*SHIFT, 4*SHIFT]
+        ints = [(1 << bits) - 1 for bits in sizes] * 50
+        for _ in range(5):
+            copies = [x + 1 for x in ints]
+            random.shuffle(copies)
+            del copies[::2]
+            again = [x - 1 for x in copies]
+            self.assertEqual([x + 1 for x in again], copies)
+
     def test_bit_length(self):
         tiny = 1e-10
         for x in range(-65000, 65000):
