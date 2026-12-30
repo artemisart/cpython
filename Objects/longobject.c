@@ -4084,12 +4084,11 @@ PyLong_AsDouble(PyObject *v)
    if a == b, return 0
    if a > b, return a positive number */
 
-static Py_ssize_t
-long_compare(PyLongObject *a, PyLongObject *b)
+/* The rest of _PyLong_ExactCompare() and long_compare(): compare two ints that
+   are not both compact. */
+Py_ssize_t
+_PyLong_LargeCompare(PyLongObject *a, PyLongObject *b)
 {
-    if (_PyLong_BothAreCompact(a, b)) {
-        return _PyLong_CompactValue(a) - _PyLong_CompactValue(b);
-    }
 #if SIZEOF_SIZE_T * 8 > 2 * PyLong_SHIFT + 1
     if (both_have_max_digits(a, b, 2)) {
         return (Py_ssize_t)(two_digit_value(a) - two_digit_value(b));
@@ -4108,6 +4107,15 @@ long_compare(PyLongObject *a, PyLongObject *b)
         sign = _PyLong_IsNegative(a) ? -diff : diff;
     }
     return sign;
+}
+
+static Py_ssize_t
+long_compare(PyLongObject *a, PyLongObject *b)
+{
+    if (_PyLong_BothAreCompact(a, b)) {
+        return _PyLong_CompactValue(a) - _PyLong_CompactValue(b);
+    }
+    return _PyLong_LargeCompare(a, b);
 }
 
 static PyObject *

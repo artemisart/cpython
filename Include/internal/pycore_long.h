@@ -117,6 +117,9 @@ PyAPI_FUNC(_PyStackRef) _PyCompactLong_Add(PyLongObject *left, PyLongObject *rig
 PyAPI_FUNC(_PyStackRef) _PyCompactLong_Multiply(PyLongObject *left, PyLongObject *right);
 PyAPI_FUNC(_PyStackRef) _PyCompactLong_Subtract(PyLongObject *left, PyLongObject *right);
 
+// The part of _PyLong_ExactCompare() for ints that are not compact.
+PyAPI_FUNC(Py_ssize_t) _PyLong_LargeCompare(PyLongObject *left, PyLongObject *right);
+
 #if defined(HAVE_GCC_UINT128_T) && PYLONG_BITS_IN_DIGIT == 30
 #  define _PyLong_HAVE_INT128 1
 extern PyObject* _PyLong_FromInt128(__int128_t value);
@@ -354,6 +357,39 @@ static inline int
 _PyLong_CheckExactAndCompact(PyObject *op)
 {
     return PyLong_CheckExact(op) && _PyLong_IsCompact((const PyLongObject *)op);
+}
+
+/* Compare two exact ints: the result is negative, 0 or positive. */
+static inline Py_ssize_t
+_PyLong_ExactCompare(PyLongObject *a, PyLongObject *b)
+{
+    assert(PyLong_CheckExact(a));
+    assert(PyLong_CheckExact(b));
+    if (_PyLong_BothAreCompact(a, b)) {
+        return _PyLong_CompactValue(a) - _PyLong_CompactValue(b);
+    }
+    return _PyLong_LargeCompare(a, b);
+}
+
+/* Are two exact ints equal?  For hash table lookups, where the hashes are
+ * already known to be equal. */
+static inline int
+_PyLong_ExactEqual(PyObject *a, PyObject *b)
+{
+    assert(PyLong_CheckExact(a));
+    assert(PyLong_CheckExact(b));
+    const _PyLongValue *x = &((PyLongObject *)a)->long_value;
+    const _PyLongValue *y = &((PyLongObject *)b)->long_value;
+    if ((x->lv_tag ^ y->lv_tag) & ~(uintptr_t)IMMORTALITY_BIT_MASK) {
+        return 0;
+    }
+    Py_ssize_t i = _PyLong_DigitCount((PyLongObject *)a);
+    while (--i >= 0) {
+        if (x->ob_digit[i] != y->ob_digit[i]) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 #ifdef __cplusplus

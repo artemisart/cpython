@@ -8,7 +8,7 @@
 #include "pycore_freelist.h"      // _Py_FREELIST_FREE(), _Py_FREELIST_POP()
 #include "pycore_interp.h"        // PyInterpreterState.list
 #include "pycore_list.h"          // struct _Py_list_freelist, _PyListIterObject
-#include "pycore_long.h"          // _PyLong_DigitCount
+#include "pycore_long.h"          // _PyLong_ExactCompare()
 #include "pycore_modsupport.h"    // _PyArg_NoKwnames()
 #include "pycore_object.h"        // _PyObject_GC_TRACK(), _PyDebugAllocatorStats()
 #include "pycore_pyatomic_ft_wrappers.h"
@@ -3074,6 +3074,15 @@ unsafe_long_compare(PyObject *v, PyObject *w, MergeState *ms)
     return res;
 }
 
+/* Compare any two exact ints. */
+static int
+unsafe_large_long_compare(PyObject *v, PyObject *w, MergeState *ms)
+{
+    int res = _PyLong_ExactCompare((PyLongObject *)v, (PyLongObject *)w) < 0;
+    assert_compare_consistent(v, w, res);
+    return res;
+}
+
 /* Float compare: compare any two floats. */
 static int
 unsafe_float_compare(PyObject *v, PyObject *w, MergeState *ms)
@@ -3287,6 +3296,9 @@ list_sort_impl(PyListObject *self, PyObject *keyfunc, int reverse)
             }
             else if (key_type == &PyLong_Type && ints_are_bounded) {
                 ms.key_compare = unsafe_long_compare;
+            }
+            else if (key_type == &PyLong_Type) {
+                ms.key_compare = unsafe_large_long_compare;
             }
             else if (key_type == &PyFloat_Type) {
                 ms.key_compare = unsafe_float_compare;

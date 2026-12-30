@@ -35,6 +35,7 @@
 #include "pycore_ceval.h"               // _PyEval_GetBuiltin()
 #include "pycore_critical_section.h"    // Py_BEGIN_CRITICAL_SECTION, Py_END_CRITICAL_SECTION
 #include "pycore_dict.h"                // _PyDict_Contains_KnownHash()
+#include "pycore_long.h"                // _PyLong_ExactEqual()
 #include "pycore_modsupport.h"          // _PyArg_NoKwnames()
 #include "pycore_object.h"              // _PyObject_GC_UNTRACK()
 #include "pycore_pyatomic_ft_wrappers.h"  // FT_ATOMIC_LOAD_SSIZE_RELAXED()
@@ -207,6 +208,10 @@ set_compare_entry_lock_held(PySetObject *so, setentry *table, setentry *entry,
             && PyUnicode_CheckExact(key)
             && unicode_eq(startkey, key))
             return SET_LOOKKEY_FOUND;
+        if (PyLong_CheckExact(startkey)
+            && PyLong_CheckExact(key)
+            && _PyLong_ExactEqual(startkey, key))
+            return SET_LOOKKEY_FOUND;
         table = so->table;
         Py_INCREF(startkey);
         int cmp = PyObject_RichCompareBool(startkey, key, Py_EQ);
@@ -341,6 +346,10 @@ set_add_entry_takeref(PySetObject *so, PyObject *key, Py_hash_t hash)
                 if (PyUnicode_CheckExact(startkey)
                     && PyUnicode_CheckExact(key)
                     && unicode_eq(startkey, key))
+                    goto found_active;
+                if (PyLong_CheckExact(startkey)
+                    && PyLong_CheckExact(key)
+                    && _PyLong_ExactEqual(startkey, key))
                     goto found_active;
                 table = so->table;
                 Py_INCREF(startkey);

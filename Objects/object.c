@@ -1151,6 +1151,21 @@ PyObject_RichCompareBool(PyObject *v, PyObject *w, int op)
             return 0;
     }
 
+    if (v != NULL && w != NULL
+        && PyLong_CheckExact(v) && PyLong_CheckExact(w))
+    {
+        Py_ssize_t cmp = _PyLong_ExactCompare((PyLongObject *)v,
+                                              (PyLongObject *)w);
+        switch (op) {
+            case Py_LT: return cmp < 0;
+            case Py_LE: return cmp <= 0;
+            case Py_EQ: return cmp == 0;
+            case Py_NE: return cmp != 0;
+            case Py_GT: return cmp > 0;
+            case Py_GE: return cmp >= 0;
+        }
+    }
+
     res = PyObject_RichCompare(v, w, op);
     if (res == NULL)
         return -1;
