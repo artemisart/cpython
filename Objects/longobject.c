@@ -94,11 +94,19 @@ maybe_small_long(PyLongObject *v)
  * being an internal Python int digit, in base BASE).
  */
 #if PYLONG_BITS_IN_DIGIT == 60
-#define KARATSUBA_CUTOFF 35
+#define KARATSUBA_CUTOFF 28
 #else
 #define KARATSUBA_CUTOFF 70
 #endif
 #define KARATSUBA_SQUARE_CUTOFF (2 * KARATSUBA_CUTOFF)
+
+/* str() uses _pylong.int_to_decimal_string() above this number of digits. */
+#if PYLONG_BITS_IN_DIGIT == 60
+/* About 4,300 decimal digits, the default limit of str(). */
+#define STR_PYLONG_CUTOFF 240
+#else
+#define STR_PYLONG_CUTOFF (30000 / PyLong_SHIFT)
+#endif
 
 /* For exponentiation, use the binary left-to-right algorithm unless the
  ^ exponent contains more than HUGE_EXP_CUTOFF bits.  In that case, do
@@ -2045,6 +2053,21 @@ divrem_2by1(digit hi, digit lo, digit d, digit *rem)
 #endif
 }
 
+/* Multiply two digits, for loops that carry from one digit to the next.  Such
+   a loop is faster when only the additions wait for the carry, so return the
+   high digit of the product, and store the low digit in *lo.  The second
+   operand is shifted once before the loop, by PREPARE_FACTOR(), so that the
+   high digit needs no shift. */
+#define PREPARE_FACTOR(d) ((uint64_t)(d) << (64 - PyLong_SHIFT))
+
+static inline digit
+mul_digits(digit x, uint64_t factor, digit *lo)
+{
+    twodigits p = (twodigits)x * factor;
+    *lo = (uint64_t)p >> (64 - PyLong_SHIFT);
+    return (digit)(p >> 64);
+}
+
 /* "Improved division by invariant integers", Niels Möller and Torbjörn
    Granlund (2011), with 60-bit words: algorithm 4 divides two digits by a
    normalized digit d (its top bit is set) with two multiplications, using
@@ -2342,7 +2365,7 @@ long_to_decimal_string_internal(PyObject *aa,
     }
 
 #if WITH_PYLONG_MODULE
-    if (size_a > 30000 / PyLong_SHIFT) {
+    if (size_a > STR_PYLONG_CUTOFF) {
         /* Switch to _pylong.int_to_decimal_string(). */
         return pylong_int_to_decimal_string(aa,
                                             p_output,
@@ -3316,10 +3339,20 @@ long_from_non_binary_base(const char *start, const char *end, Py_ssize_t digits,
         /* Multiply z by convmult, and add c. */
         pz = z->long_value.ob_digit;
         pzstop = pz + _PyLong_DigitCount(z);
+#if PYLONG_BITS_IN_DIGIT == 60
+        uint64_t factor = PREPARE_FACTOR(convmult);
+#endif
         for (; pz < pzstop; ++pz) {
-            twodigits t = (twodigits)*pz * convmult + c;
-            *pz = (digit)(t & PyLong_MASK);
-            c = (ucompact)(t >> PyLong_SHIFT);
+#if PYLONG_BITS_IN_DIGIT == 60
+            digit lo, hi = mul_digits(*pz, factor, &lo);
+            c += lo;
+            *pz = c & PyLong_MASK;
+            c = (c >> PyLong_SHIFT) + hi;
+#else
+            c += (twodigits)*pz * convmult;
+            *pz = (digit)(c & PyLong_MASK);
+            c >>= PyLong_SHIFT;
+#endif
         }
         /* carry off the current end? */
         if (c) {
@@ -3740,7 +3773,11 @@ x_divrem(PyLongObject *v1, PyLongObject *w1, PyLongObject **prem)
     Py_ssize_t i, k, size_v, size_w;
     int d;
     digit wm1, wm2, carry, q, r, vtop, *v0, *vk, *w0, *ak;
+#if PYLONG_BITS_IN_DIGIT == 60
+    scompact zhi;
+#else
     stwodigits z, zhi;
+#endif
 
     /* We follow Knuth [The Art of Computer Programming, Vol. 2 (3rd
        edn.), section 4.3.1, Algorithm D], except that we don't explicitly
@@ -3846,6 +3883,17 @@ x_divrem(PyLongObject *v1, PyLongObject *w1, PyLongObject **prem)
 
         /* subtract q*w0[0:size_w] from vk[0:size_w+1] */
         zhi = 0;
+#if PYLONG_BITS_IN_DIGIT == 60
+        uint64_t factor = PREPARE_FACTOR(q);
+        for (i = 0; i < size_w; ++i) {
+            /* same invariants as below */
+            digit lo, hi = mul_digits(w0[i], factor, &lo);
+            zhi += (scompact)vk[i] - (scompact)lo;
+            vk[i] = (digit)zhi & PyLong_MASK;
+            zhi = Py_ARITHMETIC_RIGHT_SHIFT(scompact, zhi, PyLong_SHIFT)
+                  - (scompact)hi;
+        }
+#else
         for (i = 0; i < size_w; ++i) {
             /* invariants: -PyLong_BASE <= -q <= zhi <= 0;
                -PyLong_BASE * q <= z < PyLong_BASE */
@@ -3854,6 +3902,7 @@ x_divrem(PyLongObject *v1, PyLongObject *w1, PyLongObject **prem)
             vk[i] = (digit)z & PyLong_MASK;
             zhi = Py_ARITHMETIC_RIGHT_SHIFT(stwodigits, z, PyLong_SHIFT);
         }
+#endif
 
         /* add w back if q was too large (this branch taken rarely) */
         assert((stwodigits)vtop + zhi == -1 || (stwodigits)vtop + zhi == 0);
@@ -4410,6 +4459,18 @@ x_mul(PyLongObject *a, PyLongObject *b)
             /* Now f is added in twice in each column of the
              * pyramid it appears.  Same as adding f<<1 once.
              */
+#if PYLONG_BITS_IN_DIGIT == 60
+            uint64_t factor = PREPARE_FACTOR(f);
+            uint64_t c = (uint64_t)carry;
+            while (pa < paend) {
+                digit lo, hi = mul_digits(*pa++, factor, &lo);
+                c += *pz + 2 * lo;
+                *pz++ = c & PyLong_MASK;
+                c = (c >> PyLong_SHIFT) + 2 * hi;
+                assert(c <= (PyLong_MASK << 1));
+            }
+            carry = c;
+#else
             f <<= 1;
             while (pa < paend) {
                 carry += *pz + *pa++ * f;
@@ -4417,6 +4478,7 @@ x_mul(PyLongObject *a, PyLongObject *b)
                 carry >>= PyLong_SHIFT;
                 assert(carry <= (PyLong_MASK << 1));
             }
+#endif
             if (carry) {
                 /* See comment below. pz points at the highest possible
                  * carry position from the last outer loop iteration, so
@@ -4443,8 +4505,13 @@ x_mul(PyLongObject *a, PyLongObject *b)
     }
     else {      /* a is not the same as b -- gradeschool int mult */
         for (i = 0; i < size_a; ++i) {
+#if PYLONG_BITS_IN_DIGIT == 60
+            uint64_t carry = 0;
+            uint64_t factor = PREPARE_FACTOR(a->long_value.ob_digit[i]);
+#else
             twodigits carry = 0;
             twodigits f = a->long_value.ob_digit[i];
+#endif
             digit *pz = z->long_value.ob_digit + i;
             digit *pb = b->long_value.ob_digit;
             digit *pbend = b->long_value.ob_digit + size_b;
@@ -4458,9 +4525,16 @@ x_mul(PyLongObject *a, PyLongObject *b)
                later row only reads digits that the previous row wrote.
                Compilers split the i == 0 row off into its own loop. */
             while (pb < pbend) {
+#if PYLONG_BITS_IN_DIGIT == 60
+                digit lo, hi = mul_digits(*pb++, factor, &lo);
+                carry += (i ? *pz : 0) + lo;
+                *pz++ = carry & PyLong_MASK;
+                carry = (carry >> PyLong_SHIFT) + hi;
+#else
                 carry += (i ? *pz : 0) + *pb++ * f;
                 *pz++ = (digit)(carry & PyLong_MASK);
                 carry >>= PyLong_SHIFT;
+#endif
                 assert(carry <= PyLong_MASK);
             }
             assert((carry >> PyLong_SHIFT) == 0);
