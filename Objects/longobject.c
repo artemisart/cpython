@@ -2588,25 +2588,54 @@ long_to_decimal_string_internal(PyObject *aa,
 #undef FREE_SCRATCH
 }
 
-static inline char*
-format_longlong_impl(char *buffer, const size_t bufsize,
-                     long long value, Py_ssize_t *len)
+/* If long_as_word() or a long long can hold v, store its absolute value in
+   *result and return 1. */
+static inline int
+long_as_word_or_longlong(PyObject *v, uint64_t *result)
 {
+    if (long_as_word((PyLongObject *)v, result)) {
+        return 1;
+    }
+#if !WIDE_IS_INT128
+    int overflow = 0;
+    long long value = PyLong_AsLongLongAndOverflow(v, &overflow);
+    if (!overflow) {
+        *result = value < 0 ? 0U - (uint64_t)value : (uint64_t)value;
+        return 1;
+    }
+    // PyLong_Check() is true, so PyLong_AsLongLongAndOverflow() cannot raise
+    // an exception.
+    assert(!PyErr_Occurred());
+#endif
+    return 0;
+}
+
+static inline char*
+format_word_impl(char *buffer, const size_t bufsize,
+                 int negative, uint64_t n, Py_ssize_t *len)
+{
+    static const char two_digits[] =
+        "0001020304050607080910111213141516171819"
+        "2021222324252627282930313233343536373839"
+        "4041424344454647484950515253545556575859"
+        "6061626364656667686970717273747576777879"
+        "8081828384858687888990919293949596979899";
     char *p = buffer + bufsize;
-    if (value < 0) {
-        unsigned long long n = (unsigned long long)(-(value + 1)) + 1;
-        do {
-            *--p = '0' + (n % 10);
-            n /= 10;
-        } while (n);
-        *--p = '-';
+    while (n >= 100) {
+        unsigned int rem = (unsigned int)(n % 100);
+        n /= 100;
+        p -= 2;
+        memcpy(p, &two_digits[2 * rem], 2);
+    }
+    if (n >= 10) {
+        p -= 2;
+        memcpy(p, &two_digits[2 * n], 2);
     }
     else {
-        unsigned long long n = (unsigned long long)value;
-        do {
-            *--p = '0' + (n % 10);
-            n /= 10;
-        } while (n);
+        *--p = (char)('0' + n);
+    }
+    if (negative) {
+        *--p = '-';
     }
     assert(p >= buffer);  // Make sure that sizeof(buffer) was big enough
 
@@ -2616,30 +2645,30 @@ format_longlong_impl(char *buffer, const size_t bufsize,
 }
 
 static PyObject*
-format_longlong(long long value)
+format_word(int negative, uint64_t value)
 {
     char buffer[_Py_MAX_INTMAX_CHARS];
     Py_ssize_t len;
-    char *p = format_longlong_impl(buffer, sizeof(buffer), value, &len);
+    char *p = format_word_impl(buffer, sizeof(buffer), negative, value, &len);
     return _PyUnicode_FromASCII(p, len);
 }
 
 static int
-format_writer_longlong(_PyUnicodeWriter *writer, long long value)
+format_writer_word(_PyUnicodeWriter *writer, int negative, uint64_t value)
 {
     char buffer[_Py_MAX_INTMAX_CHARS];
     Py_ssize_t len;
-    char *p = format_longlong_impl(buffer, sizeof(buffer), value, &len);
+    char *p = format_word_impl(buffer, sizeof(buffer), negative, value, &len);
     return _PyUnicodeWriter_WriteASCIIString(writer, p, len);
 }
 
 static char*
-format_bytes_writer_longlong(PyBytesWriter *writer, char *str,
-                             long long value)
+format_bytes_writer_word(PyBytesWriter *writer, char *str,
+                         int negative, uint64_t value)
 {
     char buffer[_Py_MAX_INTMAX_CHARS];
     Py_ssize_t len;
-    char *p = format_longlong_impl(buffer, sizeof(buffer), value, &len);
+    char *p = format_word_impl(buffer, sizeof(buffer), negative, value, &len);
 
     str = PyBytesWriter_GrowAndUpdatePointer(writer, len, str);
     if (str == NULL) {
@@ -2657,14 +2686,10 @@ long_repr(PyObject *aa)
 {
     assert(PyLong_Check(aa));
 
-    int overflow = 0;
-    long long value = PyLong_AsLongLongAndOverflow(aa, &overflow);
-    if (!overflow) {
-        return format_longlong(value);
+    uint64_t value;
+    if (long_as_word_or_longlong(aa, &value)) {
+        return format_word(_PyLong_IsNegative((PyLongObject *)aa), value);
     }
-    // PyLong_Check() is true, so PyLong_AsLongLongAndOverflow() cannot raise
-    // an exception.
-    assert(!PyErr_Occurred());
 
     PyObject *v;
     if (long_to_decimal_string_internal(aa, &v, NULL, NULL, NULL) == -1) {
@@ -2855,14 +2880,10 @@ _PyLong_Format(PyObject *obj, int base, int alternate)
     PyObject *str;
     int err;
     if (base == 10) {
-        int overflow = 0;
-        long long value = PyLong_AsLongLongAndOverflow(obj, &overflow);
-        if (!overflow) {
-            return format_longlong(value);
+        uint64_t value;
+        if (long_as_word_or_longlong(obj, &value)) {
+            return format_word(_PyLong_IsNegative((PyLongObject *)obj), value);
         }
-        // PyLong_Check() is true, so PyLong_AsLongLongAndOverflow() cannot
-        // raise an exception.
-        assert(!PyErr_Occurred());
 
         err = long_to_decimal_string_internal(obj, &str, NULL, NULL, NULL);
     }
@@ -2883,14 +2904,10 @@ _PyLong_FormatWriter(_PyUnicodeWriter *writer,
     assert(PyLong_Check(obj));
 
     if (base == 10) {
-        int overflow = 0;
-        long long value = PyLong_AsLongLongAndOverflow(obj, &overflow);
-        if (!overflow) {
-            return format_writer_longlong(writer, value);
+        uint64_t value;
+        if (long_as_word_or_longlong(obj, &value)) {
+            return format_writer_word(writer, _PyLong_IsNegative((PyLongObject *)obj), value);
         }
-        // PyLong_Check() is true, so PyLong_AsLongLongAndOverflow() cannot
-        // raise an exception.
-        assert(!PyErr_Occurred());
 
         return long_to_decimal_string_internal(obj, NULL, writer,
                                                NULL, NULL);
@@ -2913,14 +2930,10 @@ _PyLong_FormatBytesWriter(PyBytesWriter *writer, char *str,
     int res;
     str2 = str;
     if (base == 10) {
-        int overflow = 0;
-        long long value = PyLong_AsLongLongAndOverflow(obj, &overflow);
-        if (!overflow) {
-            return format_bytes_writer_longlong(writer, str, value);
+        uint64_t value;
+        if (long_as_word_or_longlong(obj, &value)) {
+            return format_bytes_writer_word(writer, str, _PyLong_IsNegative((PyLongObject *)obj), value);
         }
-        // PyLong_Check() is true, so PyLong_AsLongLongAndOverflow() cannot
-        // raise an exception.
-        assert(!PyErr_Occurred());
 
         res = long_to_decimal_string_internal(obj, NULL, NULL,
                                               writer, &str2);
@@ -3214,6 +3227,39 @@ digit beyond the first.
     #error "invalid PYLONG_BITS_IN_DIGIT value"
 #endif
 
+/* Convert the next n digits of a string.  The value must fit in 64 bits. */
+static uint64_t
+parse_digits(const char **str, Py_ssize_t n, int base, int underscores)
+{
+    const char *p = *str;
+    uint64_t x = 0;
+#if PY_LITTLE_ENDIAN
+    if (base == 10 && !underscores) {
+        for (; n >= 8; n -= 8, p += 8) {
+            /* Convert 8 digits at once: merge them into 4 numbers of two
+               digits, and then into one number. */
+            const uint64_t mask = 0x000000FF000000FF;
+            uint64_t y;
+            memcpy(&y, p, 8);
+            y -= 0x3030303030303030;
+            y = y * 10 + (y >> 8);
+            y = ((y & mask) * (100 + (1000000ULL << 32))
+                 + ((y >> 16) & mask) * (1 + (10000ULL << 32))) >> 32;
+            x = x * 100000000 + (uint32_t)y;
+        }
+    }
+#endif
+    while (n > 0) {
+        if (*p != '_') {
+            x = x * base + _PyLong_DigitValue[Py_CHARMASK(*p)];
+            n--;
+        }
+        p++;
+    }
+    *str = p;
+    return x;
+}
+
 static int
 long_from_non_binary_base(const char *start, const char *end, Py_ssize_t digits, int base, PyLongObject **res)
 {
@@ -3227,6 +3273,26 @@ long_from_non_binary_base(const char *start, const char *end, Py_ssize_t digits,
     const char *p;
 
     assert(log_base_BASE[base] != 0.0);
+
+    if (digits <= 2 * convwidth_base[base]) {
+        /* The value fits in two Python digits. */
+        uint64_t x = parse_digits(&start, digits, base, end - start != digits);
+        *res = _PyLong_FromSTwoDigits((stwodigits)x);
+        return 0;
+    }
+#if WIDE_IS_INT128
+    if (digits <= 4 * convwidth_base[base]) {
+        /* The value fits in four Python digits: convert the first digits,
+           and then the last 2 * convwidth ones. */
+        int underscores = end - start != digits;
+        Py_ssize_t n = 2 * convwidth_base[base];
+        uint64_t high = parse_digits(&start, digits - n, base, underscores);
+        uint64_t low = parse_digits(&start, n, base, underscores);
+        uint64_t mult = (uint64_t)convmultmax_base[base] * convmultmax_base[base];
+        *res = long_from_sign_and_uwide(0, (uwide)high * mult + low);
+        return 0;
+    }
+#endif
 
     /* Create an int object that can contain the largest possible
      * integer with this base and length.  Note that there's no
