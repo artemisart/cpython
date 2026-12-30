@@ -4009,6 +4009,95 @@
             break;
         }
 
+        case _GUARD_NOS_EXACT_INT_r02: {
+            CHECK_CURRENT_CACHED_VALUES(0);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            _PyStackRef left;
+            left = stack_pointer[-2];
+            PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
+            if (!PyLong_CheckExact(left_o)) {
+                UOP_STAT_INC(uopcode, miss);
+                SET_CURRENT_CACHED_VALUES(0);
+                JUMP_TO_JUMP_TARGET();
+            }
+            _tos_cache1 = stack_pointer[-1];
+            _tos_cache0 = left;
+            SET_CURRENT_CACHED_VALUES(2);
+            stack_pointer += -2;
+            ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            break;
+        }
+
+        case _GUARD_NOS_EXACT_INT_r12: {
+            CHECK_CURRENT_CACHED_VALUES(1);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            _PyStackRef left;
+            _PyStackRef _stack_item_0 = _tos_cache0;
+            left = stack_pointer[-1];
+            PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
+            if (!PyLong_CheckExact(left_o)) {
+                UOP_STAT_INC(uopcode, miss);
+                _tos_cache0 = _stack_item_0;
+                SET_CURRENT_CACHED_VALUES(1);
+                JUMP_TO_JUMP_TARGET();
+            }
+            _tos_cache1 = _stack_item_0;
+            _tos_cache0 = left;
+            SET_CURRENT_CACHED_VALUES(2);
+            stack_pointer += -1;
+            ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            break;
+        }
+
+        case _GUARD_NOS_EXACT_INT_r22: {
+            CHECK_CURRENT_CACHED_VALUES(2);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            _PyStackRef left;
+            _PyStackRef _stack_item_0 = _tos_cache0;
+            _PyStackRef _stack_item_1 = _tos_cache1;
+            left = _stack_item_0;
+            PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
+            if (!PyLong_CheckExact(left_o)) {
+                UOP_STAT_INC(uopcode, miss);
+                _tos_cache1 = _stack_item_1;
+                _tos_cache0 = left;
+                SET_CURRENT_CACHED_VALUES(2);
+                JUMP_TO_JUMP_TARGET();
+            }
+            _tos_cache1 = _stack_item_1;
+            _tos_cache0 = left;
+            SET_CURRENT_CACHED_VALUES(2);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            break;
+        }
+
+        case _GUARD_NOS_EXACT_INT_r33: {
+            CHECK_CURRENT_CACHED_VALUES(3);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            _PyStackRef left;
+            _PyStackRef _stack_item_0 = _tos_cache0;
+            _PyStackRef _stack_item_1 = _tos_cache1;
+            _PyStackRef _stack_item_2 = _tos_cache2;
+            left = _stack_item_1;
+            PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
+            if (!PyLong_CheckExact(left_o)) {
+                UOP_STAT_INC(uopcode, miss);
+                _tos_cache2 = _stack_item_2;
+                _tos_cache1 = left;
+                _tos_cache0 = _stack_item_0;
+                SET_CURRENT_CACHED_VALUES(3);
+                JUMP_TO_JUMP_TARGET();
+            }
+            _tos_cache2 = _stack_item_2;
+            _tos_cache1 = left;
+            _tos_cache0 = _stack_item_0;
+            SET_CURRENT_CACHED_VALUES(3);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            break;
+        }
+
         case _GUARD_TOS_EXACT_INT_r01: {
             CHECK_CURRENT_CACHED_VALUES(0);
             ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
@@ -4290,9 +4379,8 @@
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(PyLong_CheckExact(left_o));
             assert(PyLong_CheckExact(right_o));
-            assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Multiply((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyExactLong_Multiply(left, right);
             if (PyStackRef_IsNull(res)) {
                 UOP_STAT_INC(uopcode, miss);
                 SET_CURRENT_CACHED_VALUES(0);
@@ -4325,9 +4413,8 @@
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(PyLong_CheckExact(left_o));
             assert(PyLong_CheckExact(right_o));
-            assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Multiply((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyExactLong_Multiply(left, right);
             if (PyStackRef_IsNull(res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache0 = right;
@@ -4362,9 +4449,8 @@
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(PyLong_CheckExact(left_o));
             assert(PyLong_CheckExact(right_o));
-            assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Multiply((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyExactLong_Multiply(left, right);
             if (PyStackRef_IsNull(res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache1 = right;
@@ -4396,9 +4482,8 @@
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(PyLong_CheckExact(left_o));
             assert(PyLong_CheckExact(right_o));
-            assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Add((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyExactLong_Add(left, right);
             if (PyStackRef_IsNull(res)) {
                 UOP_STAT_INC(uopcode, miss);
                 SET_CURRENT_CACHED_VALUES(0);
@@ -4431,9 +4516,8 @@
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(PyLong_CheckExact(left_o));
             assert(PyLong_CheckExact(right_o));
-            assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Add((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyExactLong_Add(left, right);
             if (PyStackRef_IsNull(res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache0 = right;
@@ -4468,9 +4552,8 @@
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(PyLong_CheckExact(left_o));
             assert(PyLong_CheckExact(right_o));
-            assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Add((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyExactLong_Add(left, right);
             if (PyStackRef_IsNull(res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache1 = right;
@@ -4502,9 +4585,8 @@
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(PyLong_CheckExact(left_o));
             assert(PyLong_CheckExact(right_o));
-            assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Subtract((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyExactLong_Subtract(left, right);
             if (PyStackRef_IsNull(res)) {
                 UOP_STAT_INC(uopcode, miss);
                 SET_CURRENT_CACHED_VALUES(0);
@@ -4537,9 +4619,8 @@
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(PyLong_CheckExact(left_o));
             assert(PyLong_CheckExact(right_o));
-            assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Subtract((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyExactLong_Subtract(left, right);
             if (PyStackRef_IsNull(res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache0 = right;
@@ -4574,9 +4655,8 @@
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
             assert(PyLong_CheckExact(left_o));
             assert(PyLong_CheckExact(right_o));
-            assert(_PyLong_BothAreCompact((PyLongObject *)left_o, (PyLongObject *)right_o));
             STAT_INC(BINARY_OP, hit);
-            res = _PyCompactLong_Subtract((PyLongObject *)left_o, (PyLongObject *)right_o);
+            res = _PyExactLong_Subtract(left, right);
             if (PyStackRef_IsNull(res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache1 = right;
@@ -4604,7 +4684,7 @@
             _PyStackRef r;
             right = stack_pointer[-1];
             left = stack_pointer[-2];
-            INT_INPLACE_OP(left, right, left, +, _PyCompactLong_Add);
+            INT_INPLACE_OP(left, right, left, +, _PyExactLong_Add);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 SET_CURRENT_CACHED_VALUES(0);
@@ -4634,7 +4714,7 @@
             _PyStackRef _stack_item_0 = _tos_cache0;
             right = _stack_item_0;
             left = stack_pointer[-1];
-            INT_INPLACE_OP(left, right, left, +, _PyCompactLong_Add);
+            INT_INPLACE_OP(left, right, left, +, _PyExactLong_Add);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache0 = right;
@@ -4666,7 +4746,7 @@
             _PyStackRef _stack_item_1 = _tos_cache1;
             right = _stack_item_1;
             left = _stack_item_0;
-            INT_INPLACE_OP(left, right, left, +, _PyCompactLong_Add);
+            INT_INPLACE_OP(left, right, left, +, _PyExactLong_Add);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache1 = right;
@@ -4695,7 +4775,7 @@
             _PyStackRef r;
             right = stack_pointer[-1];
             left = stack_pointer[-2];
-            INT_INPLACE_OP(left, right, left, -, _PyCompactLong_Subtract);
+            INT_INPLACE_OP(left, right, left, -, _PyExactLong_Subtract);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 SET_CURRENT_CACHED_VALUES(0);
@@ -4725,7 +4805,7 @@
             _PyStackRef _stack_item_0 = _tos_cache0;
             right = _stack_item_0;
             left = stack_pointer[-1];
-            INT_INPLACE_OP(left, right, left, -, _PyCompactLong_Subtract);
+            INT_INPLACE_OP(left, right, left, -, _PyExactLong_Subtract);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache0 = right;
@@ -4757,7 +4837,7 @@
             _PyStackRef _stack_item_1 = _tos_cache1;
             right = _stack_item_1;
             left = _stack_item_0;
-            INT_INPLACE_OP(left, right, left, -, _PyCompactLong_Subtract);
+            INT_INPLACE_OP(left, right, left, -, _PyExactLong_Subtract);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache1 = right;
@@ -4786,7 +4866,7 @@
             _PyStackRef r;
             right = stack_pointer[-1];
             left = stack_pointer[-2];
-            INT_INPLACE_OP(left, right, left, *, _PyCompactLong_Multiply);
+            INT_INPLACE_OP(left, right, left, *, _PyExactLong_Multiply);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 SET_CURRENT_CACHED_VALUES(0);
@@ -4816,7 +4896,7 @@
             _PyStackRef _stack_item_0 = _tos_cache0;
             right = _stack_item_0;
             left = stack_pointer[-1];
-            INT_INPLACE_OP(left, right, left, *, _PyCompactLong_Multiply);
+            INT_INPLACE_OP(left, right, left, *, _PyExactLong_Multiply);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache0 = right;
@@ -4848,7 +4928,7 @@
             _PyStackRef _stack_item_1 = _tos_cache1;
             right = _stack_item_1;
             left = _stack_item_0;
-            INT_INPLACE_OP(left, right, left, *, _PyCompactLong_Multiply);
+            INT_INPLACE_OP(left, right, left, *, _PyExactLong_Multiply);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache1 = right;
@@ -4877,7 +4957,7 @@
             _PyStackRef r;
             right = stack_pointer[-1];
             left = stack_pointer[-2];
-            INT_INPLACE_OP(left, right, right, +, _PyCompactLong_Add);
+            INT_INPLACE_OP(left, right, right, +, _PyExactLong_Add);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 SET_CURRENT_CACHED_VALUES(0);
@@ -4907,7 +4987,7 @@
             _PyStackRef _stack_item_0 = _tos_cache0;
             right = _stack_item_0;
             left = stack_pointer[-1];
-            INT_INPLACE_OP(left, right, right, +, _PyCompactLong_Add);
+            INT_INPLACE_OP(left, right, right, +, _PyExactLong_Add);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache0 = right;
@@ -4939,7 +5019,7 @@
             _PyStackRef _stack_item_1 = _tos_cache1;
             right = _stack_item_1;
             left = _stack_item_0;
-            INT_INPLACE_OP(left, right, right, +, _PyCompactLong_Add);
+            INT_INPLACE_OP(left, right, right, +, _PyExactLong_Add);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache1 = right;
@@ -4968,7 +5048,7 @@
             _PyStackRef r;
             right = stack_pointer[-1];
             left = stack_pointer[-2];
-            INT_INPLACE_OP(left, right, right, -, _PyCompactLong_Subtract);
+            INT_INPLACE_OP(left, right, right, -, _PyExactLong_Subtract);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 SET_CURRENT_CACHED_VALUES(0);
@@ -4998,7 +5078,7 @@
             _PyStackRef _stack_item_0 = _tos_cache0;
             right = _stack_item_0;
             left = stack_pointer[-1];
-            INT_INPLACE_OP(left, right, right, -, _PyCompactLong_Subtract);
+            INT_INPLACE_OP(left, right, right, -, _PyExactLong_Subtract);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache0 = right;
@@ -5030,7 +5110,7 @@
             _PyStackRef _stack_item_1 = _tos_cache1;
             right = _stack_item_1;
             left = _stack_item_0;
-            INT_INPLACE_OP(left, right, right, -, _PyCompactLong_Subtract);
+            INT_INPLACE_OP(left, right, right, -, _PyExactLong_Subtract);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache1 = right;
@@ -5059,7 +5139,7 @@
             _PyStackRef r;
             right = stack_pointer[-1];
             left = stack_pointer[-2];
-            INT_INPLACE_OP(left, right, right, *, _PyCompactLong_Multiply);
+            INT_INPLACE_OP(left, right, right, *, _PyExactLong_Multiply);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 SET_CURRENT_CACHED_VALUES(0);
@@ -5089,7 +5169,7 @@
             _PyStackRef _stack_item_0 = _tos_cache0;
             right = _stack_item_0;
             left = stack_pointer[-1];
-            INT_INPLACE_OP(left, right, right, *, _PyCompactLong_Multiply);
+            INT_INPLACE_OP(left, right, right, *, _PyExactLong_Multiply);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache0 = right;
@@ -5121,7 +5201,7 @@
             _PyStackRef _stack_item_1 = _tos_cache1;
             right = _stack_item_1;
             left = _stack_item_0;
-            INT_INPLACE_OP(left, right, right, *, _PyCompactLong_Multiply);
+            INT_INPLACE_OP(left, right, right, *, _PyExactLong_Multiply);
             if (PyStackRef_IsNull(_int_inplace_res)) {
                 UOP_STAT_INC(uopcode, miss);
                 _tos_cache1 = right;
@@ -6786,6 +6866,50 @@
             assert(d->result_type == NULL || Py_TYPE(res_o) == d->result_type);
             assert(!d->result_unique || Py_REFCNT(res_o) == 1 || _Py_IsImmortal(res_o));
             assert(!PyFloat_CheckExact(res_o) || Py_REFCNT(res_o) == 1);
+            res = PyStackRef_FromPyObjectSteal(res_o);
+            l = left;
+            r = right;
+            _tos_cache2 = r;
+            _tos_cache1 = l;
+            _tos_cache0 = res;
+            SET_CURRENT_CACHED_VALUES(3);
+            stack_pointer += -2;
+            ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            break;
+        }
+
+        case _BINARY_OP_EXTEND_INT_r23: {
+            CHECK_CURRENT_CACHED_VALUES(2);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            _PyStackRef right;
+            _PyStackRef left;
+            _PyStackRef res;
+            _PyStackRef l;
+            _PyStackRef r;
+            _PyStackRef _stack_item_0 = _tos_cache0;
+            _PyStackRef _stack_item_1 = _tos_cache1;
+            oparg = CURRENT_OPARG();
+            right = _stack_item_1;
+            left = _stack_item_0;
+            PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
+            PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
+            assert(PyLong_CheckExact(left_o));
+            assert(PyLong_CheckExact(right_o));
+            assert(INLINE_CACHE_ENTRIES_BINARY_OP == 5);
+            STAT_INC(BINARY_OP, hit);
+            stack_pointer[0] = left;
+            stack_pointer[1] = right;
+            stack_pointer += 2;
+            ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
+            _PyFrame_SetStackPointer(frame, stack_pointer);
+            _PyFrame_StackPointerValidate(frame);
+            PyObject *res_o = _PyLong_BinaryOps[oparg](left_o, right_o);
+            _PyFrame_StackPointerInvalidate(frame);
+            if (res_o == NULL) {
+                SET_CURRENT_CACHED_VALUES(0);
+                JUMP_TO_ERROR();
+            }
             res = PyStackRef_FromPyObjectSteal(res_o);
             l = left;
             r = right;
@@ -13551,6 +13675,71 @@
             break;
         }
 
+        case _COMPARE_OP_INT_r03: {
+            CHECK_CURRENT_CACHED_VALUES(0);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            _PyStackRef right;
+            _PyStackRef left;
+            _PyStackRef res;
+            _PyStackRef l;
+            _PyStackRef r;
+            oparg = CURRENT_OPARG();
+            right = stack_pointer[-1];
+            left = stack_pointer[-2];
+            PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
+            PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
+            assert(PyLong_CheckExact(left_o));
+            assert(PyLong_CheckExact(right_o));
+            STAT_INC(COMPARE_OP, hit);
+            Py_ssize_t cmp = _PyLong_ExactCompare((PyLongObject *)left_o,
+                (PyLongObject *)right_o);
+            int sign_ish = COMPARISON_BIT(cmp, 0);
+            l = left;
+            r = right;
+            res =  (sign_ish & oparg) ? PyStackRef_True : PyStackRef_False;
+            _tos_cache2 = r;
+            _tos_cache1 = l;
+            _tos_cache0 = res;
+            SET_CURRENT_CACHED_VALUES(3);
+            stack_pointer += -2;
+            ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            break;
+        }
+
+        case _COMPARE_OP_INT_r13: {
+            CHECK_CURRENT_CACHED_VALUES(1);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            _PyStackRef right;
+            _PyStackRef left;
+            _PyStackRef res;
+            _PyStackRef l;
+            _PyStackRef r;
+            _PyStackRef _stack_item_0 = _tos_cache0;
+            oparg = CURRENT_OPARG();
+            right = _stack_item_0;
+            left = stack_pointer[-1];
+            PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
+            PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
+            assert(PyLong_CheckExact(left_o));
+            assert(PyLong_CheckExact(right_o));
+            STAT_INC(COMPARE_OP, hit);
+            Py_ssize_t cmp = _PyLong_ExactCompare((PyLongObject *)left_o,
+                (PyLongObject *)right_o);
+            int sign_ish = COMPARISON_BIT(cmp, 0);
+            l = left;
+            r = right;
+            res =  (sign_ish & oparg) ? PyStackRef_True : PyStackRef_False;
+            _tos_cache2 = r;
+            _tos_cache1 = l;
+            _tos_cache0 = res;
+            SET_CURRENT_CACHED_VALUES(3);
+            stack_pointer += -1;
+            ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
+            ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
+            break;
+        }
+
         case _COMPARE_OP_INT_r23: {
             CHECK_CURRENT_CACHED_VALUES(2);
             ASSERT_WITHIN_STACK_BOUNDS_IGNORING_CACHE(__FILE__, __LINE__);
@@ -13566,14 +13755,12 @@
             left = _stack_item_0;
             PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
-            assert(_PyLong_IsCompact((PyLongObject *)left_o));
-            assert(_PyLong_IsCompact((PyLongObject *)right_o));
+            assert(PyLong_CheckExact(left_o));
+            assert(PyLong_CheckExact(right_o));
             STAT_INC(COMPARE_OP, hit);
-            assert(_PyLong_DigitCount((PyLongObject *)left_o) <= 1 &&
-                   _PyLong_DigitCount((PyLongObject *)right_o) <= 1);
-            Py_ssize_t ileft = _PyLong_CompactValue((PyLongObject *)left_o);
-            Py_ssize_t iright = _PyLong_CompactValue((PyLongObject *)right_o);
-            int sign_ish = COMPARISON_BIT(ileft, iright);
+            Py_ssize_t cmp = _PyLong_ExactCompare((PyLongObject *)left_o,
+                (PyLongObject *)right_o);
+            int sign_ish = COMPARISON_BIT(cmp, 0);
             l = left;
             r = right;
             res =  (sign_ish & oparg) ? PyStackRef_True : PyStackRef_False;

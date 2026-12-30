@@ -16,6 +16,8 @@
 #include "pycore_tuple.h"         // _PyTuple_FromPairSteal
 #include "pycore_unicodeobject.h" // _PyUnicode_Equal()
 
+#include "opcode.h"               // NB_AND
+
 #include <float.h>                // DBL_MANT_DIG
 #include <stddef.h>               // offsetof
 
@@ -524,26 +526,87 @@ _PyLong_AddToInt128(PyLongObject *v, __int128_t *total)
 }
 #endif
 
-/* Create a new medium int object from a medium int.
- * Do not raise. Return NULL if not medium or can't allocate. */
+/* Create a stack reference to a new int.  Do not raise: return PyStackRef_NULL
+ * if v is NULL, and then the unspecialized instruction tries again. */
+static _PyStackRef
+stackref_from_long(PyLongObject *v)
+{
+    if (v == NULL) {
+        PyErr_Clear();
+        return PyStackRef_NULL;
+    }
+    return PyStackRef_FromPyObjectSteal((PyObject *)v);
+}
+
+/* An operand that is a temporary result, which only the stack refers to, or
+   NULL.  The specialized instructions can store their result in it. */
+static inline PyLongObject *
+temporary_operand(_PyStackRef left, _PyStackRef right)
+{
+#ifndef Py_GIL_DISABLED
+    if (PyStackRef_RefcountOnObject(left)
+        && Py_REFCNT(PyStackRef_AsPyObjectBorrow(left)) == 1)
+    {
+        return (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
+    }
+    if (PyStackRef_RefcountOnObject(right)
+        && Py_REFCNT(PyStackRef_AsPyObjectBorrow(right)) == 1)
+    {
+        return (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
+    }
+#endif
+    return NULL;
+}
+
+/* The rest of stackref_from_stwodigits(), and the same for two-digit operands.
+   Not inlined, to keep the specialized instructions small. */
+static Py_NO_INLINE _PyStackRef
+large_from_stwodigits(stwodigits x, _PyStackRef left, _PyStackRef right)
+{
+    PyLongObject *reuse = temporary_operand(left, right);
+    twodigits abs_x = x < 0 ? 0U - (twodigits)x : (twodigits)x;
+    digit high = (digit)(abs_x >> PyLong_SHIFT);
+    if (reuse != NULL
+        && INTS_FREELIST_DIGITS >= 2
+        && _PyLong_DigitCount(reuse) <= 2     /* a block of the right size */
+        && high != 0 && abs_x >> (2 * PyLong_SHIFT) == 0)
+    {
+        digit *digits = reuse->long_value.ob_digit;
+        _PyLong_SetSignAndDigitCount(reuse, x < 0 ? -1 : 1, 2);
+        digits[0] = (digit)(abs_x & PyLong_MASK);
+        digits[1] = high;
+        return PyStackRef_FromPyObjectNew((PyObject *)reuse);
+    }
+    return stackref_from_long(_PyLong_FromSTwoDigits(x));
+}
+
+/* Create the result of an operation on left and right, or store it in one of
+ * them if that is a temporary result.
+ * Do not raise. Return PyStackRef_NULL if can't allocate. */
 static inline _PyStackRef
-medium_from_stwodigits(stwodigits x)
+stackref_from_stwodigits(stwodigits x, _PyStackRef left, _PyStackRef right)
 {
     if (IS_SMALL_INT(x)) {
         return PyStackRef_FromPyObjectBorrow(get_small_int((sdigit)x));
     }
     assert(x != 0);
-    if(!is_medium_int(x)) {
-        return PyStackRef_NULL;
+    if (!is_medium_int(x)) {
+        return large_from_stwodigits(x, left, right);
     }
-    PyLongObject *v = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints);
-    if (v == NULL) {
-        v = PyObject_Malloc(sizeof(PyLongObject));
+    PyLongObject *v = temporary_operand(left, right);
+    if (v != NULL) {
+        Py_INCREF(v);
+    }
+    else {
+        v = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints);
         if (v == NULL) {
-            return PyStackRef_NULL;
+            v = PyObject_Malloc(sizeof(PyLongObject));
+            if (v == NULL) {
+                return PyStackRef_NULL;
+            }
+            _PyObject_Init((PyObject*)v, &PyLong_Type);
+            _PyLong_InitTag(v);
         }
-        _PyObject_Init((PyObject*)v, &PyLong_Type);
-        _PyLong_InitTag(v);
     }
     digit abs_x = x < 0 ? (digit)(-x) : (digit)x;
     _PyLong_SetSignAndDigitCount(v, x<0?-1:1, 1);
@@ -4395,12 +4458,34 @@ long_add(PyLongObject *a, PyLongObject *b)
     return z;
 }
 
-_PyStackRef
-_PyCompactLong_Add(PyLongObject *a, PyLongObject *b)
+/* Not inlined, to keep the specialized instructions small. */
+static Py_NO_INLINE _PyStackRef
+large_add(_PyStackRef left, _PyStackRef right)
 {
-    assert(_PyLong_BothAreCompact(a, b));
-    stwodigits v = medium_value(a) + medium_value(b);
-    return medium_from_stwodigits(v);
+    PyLongObject *a = (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
+    PyLongObject *b = (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
+    if (both_have_max_digits(a, b, 2)) {
+        return large_from_stwodigits(two_digit_value(a) + two_digit_value(b),
+                                     left, right);
+    }
+    if (both_have_max_digits(a, b, 3)) {
+        return stackref_from_long(long_add(a, b));
+    }
+    return PyStackRef_NULL;
+}
+
+/* This function returns NULL if an operand has more than three digits,
+ * or if it fails to allocate, but never raises */
+_PyStackRef
+_PyExactLong_Add(_PyStackRef left, _PyStackRef right)
+{
+    PyLongObject *a = (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
+    PyLongObject *b = (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
+    if (_PyLong_BothAreCompact(a, b)) {
+        return stackref_from_stwodigits(medium_value(a) + medium_value(b),
+                                        left, right);
+    }
+    return large_add(left, right);
 }
 
 static PyObject *
@@ -4448,12 +4533,32 @@ long_sub(PyLongObject *a, PyLongObject *b)
     return z;
 }
 
-_PyStackRef
-_PyCompactLong_Subtract(PyLongObject *a, PyLongObject *b)
+static Py_NO_INLINE _PyStackRef
+large_sub(_PyStackRef left, _PyStackRef right)
 {
-    assert(_PyLong_BothAreCompact(a, b));
-    stwodigits v = medium_value(a) - medium_value(b);
-    return medium_from_stwodigits(v);
+    PyLongObject *a = (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
+    PyLongObject *b = (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
+    if (both_have_max_digits(a, b, 2)) {
+        return large_from_stwodigits(two_digit_value(a) - two_digit_value(b),
+                                     left, right);
+    }
+    if (both_have_max_digits(a, b, 3)) {
+        return stackref_from_long(long_sub(a, b));
+    }
+    return PyStackRef_NULL;
+}
+
+/* Like _PyExactLong_Add() */
+_PyStackRef
+_PyExactLong_Subtract(_PyStackRef left, _PyStackRef right)
+{
+    PyLongObject *a = (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
+    PyLongObject *b = (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
+    if (_PyLong_BothAreCompact(a, b)) {
+        return stackref_from_stwodigits(medium_value(a) - medium_value(b),
+                                        left, right);
+    }
+    return large_sub(left, right);
 }
 
 static PyObject *
@@ -4909,14 +5014,34 @@ long_mul(PyLongObject *a, PyLongObject *b)
     return z;
 }
 
-/* This function returns NULL if the result is not compact,
+static Py_NO_INLINE _PyStackRef
+large_mul(_PyStackRef left, _PyStackRef right)
+{
+    PyLongObject *a = (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
+    PyLongObject *b = (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
+    /* long_mul() would check for signals for larger operands, but the
+       specialized instruction must not run arbitrary code. */
+    uint64_t abs_a, abs_b;
+    if (WIDE_IS_INT128
+        && long_as_word(a, &abs_a) && long_as_word(b, &abs_b))
+    {
+        return stackref_from_long(long_mul(a, b));
+    }
+    return PyStackRef_NULL;
+}
+
+/* This function returns NULL if an operand is too large,
  * or if it fails to allocate, but never raises */
 _PyStackRef
-_PyCompactLong_Multiply(PyLongObject *a, PyLongObject *b)
+_PyExactLong_Multiply(_PyStackRef left, _PyStackRef right)
 {
-    assert(_PyLong_BothAreCompact(a, b));
-    stwodigits v = medium_value(a) * medium_value(b);
-    return medium_from_stwodigits(v);
+    PyLongObject *a = (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
+    PyLongObject *b = (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
+    if (_PyLong_BothAreCompact(a, b)) {
+        return stackref_from_stwodigits(medium_value(a) * medium_value(b),
+                                        left, right);
+    }
+    return large_mul(left, right);
 }
 
 static PyObject *
@@ -6672,6 +6797,35 @@ long_or(PyObject *a, PyObject *b)
 #endif
     return long_bitwise(x, '|', y);
 }
+
+static PyObject *
+long_pow_method(PyObject *a, PyObject *b)
+{
+    return long_pow(a, b, Py_None);
+}
+
+/* The functions that BINARY_OP_EXTEND_INT calls.  Not + - *, which have their
+   own instructions. */
+const binaryfunc _PyLong_BinaryOps[NB_OPARG_LAST + 1] = {
+    [NB_AND] = long_and,
+    [NB_FLOOR_DIVIDE] = long_div,
+    [NB_LSHIFT] = long_lshift_method,
+    [NB_OR] = long_or,
+    [NB_POWER] = long_pow_method,
+    [NB_REMAINDER] = long_mod,
+    [NB_RSHIFT] = long_rshift,
+    [NB_TRUE_DIVIDE] = long_true_divide,
+    [NB_XOR] = long_xor,
+    [NB_INPLACE_AND] = long_and,
+    [NB_INPLACE_FLOOR_DIVIDE] = long_div,
+    [NB_INPLACE_LSHIFT] = long_lshift_method,
+    [NB_INPLACE_OR] = long_or,
+    [NB_INPLACE_POWER] = long_pow_method,
+    [NB_INPLACE_REMAINDER] = long_mod,
+    [NB_INPLACE_RSHIFT] = long_rshift,
+    [NB_INPLACE_TRUE_DIVIDE] = long_true_divide,
+    [NB_INPLACE_XOR] = long_xor,
+};
 
 static PyObject *
 long_long(PyObject *v)

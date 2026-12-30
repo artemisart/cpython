@@ -1516,9 +1516,21 @@ class TestSpecializer(TestBase):
                 self.assertEqual(c, 10000000000)
 
         binary_op_int_non_compact()
-        self.assert_no_opcode(binary_op_int_non_compact, "BINARY_OP_ADD_INT")
-        self.assert_no_opcode(binary_op_int_non_compact, "BINARY_OP_SUBTRACT_INT")
-        self.assert_no_opcode(binary_op_int_non_compact, "BINARY_OP_MULTIPLY_INT")
+        self.assert_specialized(binary_op_int_non_compact, "BINARY_OP_ADD_INT")
+        self.assert_specialized(binary_op_int_non_compact, "BINARY_OP_SUBTRACT_INT")
+        self.assert_specialized(binary_op_int_non_compact, "BINARY_OP_MULTIPLY_INT")
+        self.assert_no_opcode(binary_op_int_non_compact, "BINARY_OP")
+
+        def binary_op_int_too_large():
+            for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+                a, b = 1 << 200, 1
+                self.assertEqual((a + b) - a, 1)
+                self.assertEqual((a * b) - a, 0)
+
+        binary_op_int_too_large()
+        self.assert_no_opcode(binary_op_int_too_large, "BINARY_OP_ADD_INT")
+        self.assert_no_opcode(binary_op_int_too_large, "BINARY_OP_SUBTRACT_INT")
+        self.assert_no_opcode(binary_op_int_too_large, "BINARY_OP_MULTIPLY_INT")
 
         def binary_op_add_unicode():
             for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
@@ -1663,8 +1675,47 @@ class TestSpecializer(TestBase):
                 self.assertEqual(a, 10)
 
         binary_op_bitwise_extend()
-        self.assert_specialized(binary_op_bitwise_extend, "BINARY_OP_EXTEND")
+        self.assert_specialized(binary_op_bitwise_extend, "BINARY_OP_EXTEND_INT")
         self.assert_no_opcode(binary_op_bitwise_extend, "BINARY_OP")
+
+    @cpython_only
+    @requires_specialization
+    def test_binary_op_extend_int(self):
+        def ints(a, b, c):
+            result = [a & b, a | b, a ^ b, a << c, a >> c, a // b, a % b, a / b,
+                      a ** c]
+            for i in range(9):
+                x = a
+                if i == 0: x &= b
+                elif i == 1: x |= b
+                elif i == 2: x ^= b
+                elif i == 3: x <<= c
+                elif i == 4: x >>= c
+                elif i == 5: x //= b
+                elif i == 6: x %= b
+                elif i == 7: x /= b
+                else: x **= c
+                self.assertEqual(x, result[i])
+            return result
+
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(ints(13, 6, 2), [4, 15, 11, 52, 3, 2, 1, 13/6, 169])
+        self.assert_specialized(ints, "BINARY_OP_EXTEND_INT")
+        self.assert_no_opcode(ints, "BINARY_OP")
+
+        # The specialized code works for ints of any size...
+        big = 1 << 200
+        self.assertEqual(ints(big, 7, 3), [
+            0, big + 7, big + 7, big * 8, big // 8, big // 7, big % 7, big / 7,
+            1 << 600])
+        # ... raises errors ...
+        with self.assertRaises(ZeroDivisionError):
+            ints(1, 0, 1)
+        with self.assertRaises(ValueError):
+            ints(1, 1, -1)
+        # ... and leaves other types to the generic code.
+        self.assertEqual(ints(True, True, True),
+                         [True, True, False, 2, 0, 1, 0, 1.0, 1])
 
     @cpython_only
     @requires_specialization

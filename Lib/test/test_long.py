@@ -1322,6 +1322,36 @@ class LongTest(unittest.TestCase):
             again = [x - 1 for x in copies]
             self.assertEqual([x + 1 for x in again], copies)
 
+    @support.skip_if_pgo_task
+    def test_operands_do_not_change(self):
+        # The interpreter can store a result in an operand that is a temporary
+        # result itself.  This must not change ints which are still in use.
+        def check(x, y):
+            total = x + y
+            for op in (lambda a: a + y - y, lambda a: (a * 3) // 3,
+                       lambda a: (a ^ y) ^ y, lambda a: ((a | y) & a) >> 0,
+                       lambda a: y - (y - a), lambda a: ~(~a & -1)):
+                self.assertEqual(op(total), total)
+                self.assertEqual(total, x + y)
+            a = (b := x + y) + 1 - 1
+            self.assertEqual((a, b), (total, total))
+            a = ([b := x + y][0] - x) ^ 0
+            self.assertEqual((a, b), (y, total))
+            b = [x + y, (c := x * y)]
+            self.assertEqual(b[0] + 1 + (b[1] - c), total + 1)
+            self.assertEqual(b, [x + y, x * y])
+            def generator():
+                value = x + y
+                yield value
+                yield value
+            self.assertEqual([v + 1 - 1 for v in generator()], [total] * 2)
+
+        for bits in (3, SHIFT - 1, SHIFT, SHIFT + 1, 2*SHIFT - 1, 2*SHIFT,
+                     2*SHIFT + 1, 3*SHIFT):
+            for _ in range(100):   # specialize the code of check()
+                check((1 << bits) - 1, 12345 << SHIFT >> 7)
+            check(-1 << bits, 1)
+
     def test_bit_length(self):
         tiny = 1e-10
         for x in range(-65000, 65000):

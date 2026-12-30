@@ -113,12 +113,21 @@ PyAPI_DATA(PyObject*) _PyLong_Rshift(PyObject *, int64_t);
 // Export for 'math' shared extension
 PyAPI_DATA(PyObject*) _PyLong_Lshift(PyObject *, int64_t);
 
-PyAPI_FUNC(_PyStackRef) _PyCompactLong_Add(PyLongObject *left, PyLongObject *right);
-PyAPI_FUNC(_PyStackRef) _PyCompactLong_Multiply(PyLongObject *left, PyLongObject *right);
-PyAPI_FUNC(_PyStackRef) _PyCompactLong_Subtract(PyLongObject *left, PyLongObject *right);
+// Arithmetic on exact ints, for the specialized BINARY_OP instructions.
+// Return PyStackRef_NULL without an exception if an operand is too large
+// for the fast paths, or if the allocation fails.
+// The result can be one of the operands, with its value changed, if that is a
+// temporary result which only the stack refers to.
+PyAPI_FUNC(_PyStackRef) _PyExactLong_Add(_PyStackRef left, _PyStackRef right);
+PyAPI_FUNC(_PyStackRef) _PyExactLong_Multiply(_PyStackRef left, _PyStackRef right);
+PyAPI_FUNC(_PyStackRef) _PyExactLong_Subtract(_PyStackRef left, _PyStackRef right);
 
 // The part of _PyLong_ExactCompare() for ints that are not compact.
 PyAPI_FUNC(Py_ssize_t) _PyLong_LargeCompare(PyLongObject *left, PyLongObject *right);
+
+// The functions for the operators that BINARY_OP_EXTEND_INT handles, by oparg.
+// The others are NULL.
+PyAPI_DATA(const binaryfunc) _PyLong_BinaryOps[];
 
 #if defined(HAVE_GCC_UINT128_T) && PYLONG_BITS_IN_DIGIT == 30
 #  define _PyLong_HAVE_INT128 1
@@ -352,6 +361,16 @@ _PyLong_FlipSign(PyLongObject *op)
 
 #define _PyLong_FALSE_TAG TAG_FROM_SIGN_AND_SIZE(0, 0)
 #define _PyLong_TRUE_TAG TAG_FROM_SIGN_AND_SIZE(1, 1)
+
+/* Are both exact ints, and small enough for the fast paths of the specialized
+ * instructions (up to 64 bits with 30-bit digits)? */
+static inline int
+_PyLong_BothAreExactAndSmall(PyObject *a, PyObject *b)
+{
+    return PyLong_CheckExact(a) && PyLong_CheckExact(b)
+           && _PyLong_DigitCount((PyLongObject *)a) <= 3
+           && _PyLong_DigitCount((PyLongObject *)b) <= 3;
+}
 
 static inline int
 _PyLong_CheckExactAndCompact(PyObject *op)

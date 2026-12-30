@@ -651,13 +651,19 @@ gen_try_set_executing(PyGenObject *gen)
 // on allocation failure). On success, TARGET was mutated in place
 // and _int_inplace_res is a DUP'd reference to it. On fallback
 // (small int target, small int result, or overflow), _int_inplace_res
-// is from FUNC (_PyCompactLong_Add etc.).
-// FUNC is the fallback function (_PyCompactLong_Add etc.)
+// is from FUNC (_PyExactLong_Add etc.).
+// FUNC is the fallback function (_PyExactLong_Add etc.)
 #define INT_INPLACE_OP(left, right, TARGET, OP, FUNC)                    \
     _PyStackRef _int_inplace_res = PyStackRef_NULL;                      \
     do {                                                                 \
         PyObject *target_o = PyStackRef_AsPyObjectBorrow(TARGET);        \
         if (_Py_IsImmortal(target_o)) {                                  \
+            break;                                                       \
+        }                                                                \
+        if (!_PyLong_BothAreCompact(                                     \
+                (PyLongObject *)PyStackRef_AsPyObjectBorrow(left),       \
+                (PyLongObject *)PyStackRef_AsPyObjectBorrow(right)))     \
+        {                                                                \
             break;                                                       \
         }                                                                \
         assert(_PyObject_IsUniquelyReferenced(target_o));                \
@@ -679,9 +685,7 @@ gen_try_set_executing(PyGenObject *gen)
         }                                                                \
     } while (0);                                                         \
     if (PyStackRef_IsNull(_int_inplace_res)) {                           \
-        _int_inplace_res = FUNC(                                         \
-            (PyLongObject *)PyStackRef_AsPyObjectBorrow(left),           \
-            (PyLongObject *)PyStackRef_AsPyObjectBorrow(right));         \
+        _int_inplace_res = FUNC(left, right);                            \
     }
 
 #define CALL_TP_ITERITEM_NO_ESCAPE(ITER, INDEX) \

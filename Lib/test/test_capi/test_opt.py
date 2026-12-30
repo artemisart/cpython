@@ -1457,7 +1457,28 @@ class TestUops(unittest.TestCase):
         self.assertIsNotNone(ex)
         uops = get_opnames(ex)
 
-        self.assertIn("_BINARY_OP", uops)
+        self.assertIn("_BINARY_OP_EXTEND_INT", uops)
+
+    def test_binary_op_extend_int(self):
+        def testfunc(n):
+            total = 0
+            x = 1 << 40
+            for i in range(n):
+                total += ((x | i) >> 3) % 1000 ^ (i & 7)
+                total += (i // 3 << 2) + (i / 4) + i ** 2
+            return total
+
+        res, ex = self._run_with_optimizer(testfunc, TIER2_THRESHOLD)
+        expected = 0
+        for i in range(TIER2_THRESHOLD):
+            values = (2**40 + i) // 8 % 1000, i % 8
+            expected += int.__xor__(*values)
+            expected += i // 3 * 4 + i * 0.25 + i * i
+        self.assertEqual(res, expected)
+        self.assertIsNotNone(ex)
+        uops = get_opnames(ex)
+        self.assertIn("_BINARY_OP_EXTEND_INT", uops)
+        self.assertNotIn("_BINARY_OP", uops)
 
     def test_jitted_code_sees_changed_globals(self):
         "Issue 136154: Check that jitted code spots the change in the globals"

@@ -103,6 +103,7 @@ const uint32_t _PyUop_Flags[MAX_UOP_ID+1] = {
     [_UNARY_INVERT] = HAS_ERROR_FLAG | HAS_ERROR_NO_POP_FLAG | HAS_ESCAPES_FLAG,
     [_GUARD_NOS_INT] = HAS_EXIT_FLAG,
     [_GUARD_TOS_INT] = HAS_EXIT_FLAG,
+    [_GUARD_NOS_EXACT_INT] = HAS_EXIT_FLAG,
     [_GUARD_TOS_EXACT_INT] = HAS_EXIT_FLAG,
     [_GUARD_NOS_OVERFLOWED] = HAS_EXIT_FLAG,
     [_GUARD_TOS_OVERFLOWED] = HAS_EXIT_FLAG,
@@ -135,6 +136,7 @@ const uint32_t _PyUop_Flags[MAX_UOP_ID+1] = {
     [_GUARD_BINARY_OP_EXTEND_RHS] = HAS_EXIT_FLAG,
     [_GUARD_BINARY_OP_EXTEND] = HAS_EXIT_FLAG | HAS_ESCAPES_FLAG,
     [_BINARY_OP_EXTEND] = HAS_ERROR_FLAG | HAS_ERROR_NO_POP_FLAG | HAS_ESCAPES_FLAG,
+    [_BINARY_OP_EXTEND_INT] = HAS_ARG_FLAG | HAS_ERROR_FLAG | HAS_ERROR_NO_POP_FLAG | HAS_ESCAPES_FLAG,
     [_BINARY_SLICE] = HAS_ERROR_FLAG | HAS_ESCAPES_FLAG,
     [_STORE_SLICE] = HAS_ERROR_FLAG | HAS_ESCAPES_FLAG,
     [_BINARY_OP_SUBSCR_LIST_INT] = HAS_EXIT_FLAG | HAS_ESCAPES_FLAG,
@@ -1058,6 +1060,15 @@ const _PyUopCachingInfo _PyUop_Caching[MAX_UOP_ID+1] = {
             { 3, 3, _GUARD_TOS_INT_r33 },
         },
     },
+    [_GUARD_NOS_EXACT_INT] = {
+        .best = { 0, 1, 2, 3 },
+        .entries = {
+            { 2, 0, _GUARD_NOS_EXACT_INT_r02 },
+            { 2, 1, _GUARD_NOS_EXACT_INT_r12 },
+            { 2, 2, _GUARD_NOS_EXACT_INT_r22 },
+            { 3, 3, _GUARD_NOS_EXACT_INT_r33 },
+        },
+    },
     [_GUARD_TOS_EXACT_INT] = {
         .best = { 0, 1, 2, 3 },
         .entries = {
@@ -1343,6 +1354,15 @@ const _PyUopCachingInfo _PyUop_Caching[MAX_UOP_ID+1] = {
             { -1, -1, -1 },
             { -1, -1, -1 },
             { 3, 2, _BINARY_OP_EXTEND_r23 },
+            { -1, -1, -1 },
+        },
+    },
+    [_BINARY_OP_EXTEND_INT] = {
+        .best = { 2, 2, 2, 2 },
+        .entries = {
+            { -1, -1, -1 },
+            { -1, -1, -1 },
+            { 3, 2, _BINARY_OP_EXTEND_INT_r23 },
             { -1, -1, -1 },
         },
     },
@@ -2301,10 +2321,10 @@ const _PyUopCachingInfo _PyUop_Caching[MAX_UOP_ID+1] = {
         },
     },
     [_COMPARE_OP_INT] = {
-        .best = { 2, 2, 2, 2 },
+        .best = { 0, 1, 2, 2 },
         .entries = {
-            { -1, -1, -1 },
-            { -1, -1, -1 },
+            { 3, 0, _COMPARE_OP_INT_r03 },
+            { 3, 1, _COMPARE_OP_INT_r13 },
             { 3, 2, _COMPARE_OP_INT_r23 },
             { -1, -1, -1 },
         },
@@ -4115,6 +4135,10 @@ const uint16_t _PyUop_Uncached[MAX_UOP_REGS_ID+1] = {
     [_GUARD_TOS_INT_r11] = _GUARD_TOS_INT,
     [_GUARD_TOS_INT_r22] = _GUARD_TOS_INT,
     [_GUARD_TOS_INT_r33] = _GUARD_TOS_INT,
+    [_GUARD_NOS_EXACT_INT_r02] = _GUARD_NOS_EXACT_INT,
+    [_GUARD_NOS_EXACT_INT_r12] = _GUARD_NOS_EXACT_INT,
+    [_GUARD_NOS_EXACT_INT_r22] = _GUARD_NOS_EXACT_INT,
+    [_GUARD_NOS_EXACT_INT_r33] = _GUARD_NOS_EXACT_INT,
     [_GUARD_TOS_EXACT_INT_r01] = _GUARD_TOS_EXACT_INT,
     [_GUARD_TOS_EXACT_INT_r11] = _GUARD_TOS_EXACT_INT,
     [_GUARD_TOS_EXACT_INT_r22] = _GUARD_TOS_EXACT_INT,
@@ -4210,6 +4234,7 @@ const uint16_t _PyUop_Uncached[MAX_UOP_REGS_ID+1] = {
     [_GUARD_BINARY_OP_EXTEND_RHS_r33] = _GUARD_BINARY_OP_EXTEND_RHS,
     [_GUARD_BINARY_OP_EXTEND_r22] = _GUARD_BINARY_OP_EXTEND,
     [_BINARY_OP_EXTEND_r23] = _BINARY_OP_EXTEND,
+    [_BINARY_OP_EXTEND_INT_r23] = _BINARY_OP_EXTEND_INT,
     [_BINARY_SLICE_r31] = _BINARY_SLICE,
     [_STORE_SLICE_r30] = _STORE_SLICE,
     [_BINARY_OP_SUBSCR_LIST_INT_r23] = _BINARY_OP_SUBSCR_LIST_INT,
@@ -4412,6 +4437,8 @@ const uint16_t _PyUop_Uncached[MAX_UOP_REGS_ID+1] = {
     [_COMPARE_OP_FLOAT_r03] = _COMPARE_OP_FLOAT,
     [_COMPARE_OP_FLOAT_r13] = _COMPARE_OP_FLOAT,
     [_COMPARE_OP_FLOAT_r23] = _COMPARE_OP_FLOAT,
+    [_COMPARE_OP_INT_r03] = _COMPARE_OP_INT,
+    [_COMPARE_OP_INT_r13] = _COMPARE_OP_INT,
     [_COMPARE_OP_INT_r23] = _COMPARE_OP_INT,
     [_COMPARE_OP_STR_r23] = _COMPARE_OP_STR,
     [_IS_OP_r03] = _IS_OP,
@@ -4888,6 +4915,8 @@ const char *const _PyOpcode_uop_name[MAX_UOP_REGS_ID+1] = {
     [_BINARY_OP_ADD_UNICODE_r23] = "_BINARY_OP_ADD_UNICODE_r23",
     [_BINARY_OP_EXTEND] = "_BINARY_OP_EXTEND",
     [_BINARY_OP_EXTEND_r23] = "_BINARY_OP_EXTEND_r23",
+    [_BINARY_OP_EXTEND_INT] = "_BINARY_OP_EXTEND_INT",
+    [_BINARY_OP_EXTEND_INT_r23] = "_BINARY_OP_EXTEND_INT_r23",
     [_BINARY_OP_INPLACE_ADD_UNICODE] = "_BINARY_OP_INPLACE_ADD_UNICODE",
     [_BINARY_OP_INPLACE_ADD_UNICODE_r21] = "_BINARY_OP_INPLACE_ADD_UNICODE_r21",
     [_BINARY_OP_MULTIPLY_FLOAT] = "_BINARY_OP_MULTIPLY_FLOAT",
@@ -5135,6 +5164,8 @@ const char *const _PyOpcode_uop_name[MAX_UOP_REGS_ID+1] = {
     [_COMPARE_OP_FLOAT_r13] = "_COMPARE_OP_FLOAT_r13",
     [_COMPARE_OP_FLOAT_r23] = "_COMPARE_OP_FLOAT_r23",
     [_COMPARE_OP_INT] = "_COMPARE_OP_INT",
+    [_COMPARE_OP_INT_r03] = "_COMPARE_OP_INT_r03",
+    [_COMPARE_OP_INT_r13] = "_COMPARE_OP_INT_r13",
     [_COMPARE_OP_INT_r23] = "_COMPARE_OP_INT_r23",
     [_COMPARE_OP_STR] = "_COMPARE_OP_STR",
     [_COMPARE_OP_STR_r23] = "_COMPARE_OP_STR_r23",
@@ -5452,6 +5483,11 @@ const char *const _PyOpcode_uop_name[MAX_UOP_REGS_ID+1] = {
     [_GUARD_NOS_DICT_SUBSCRIPT_r12] = "_GUARD_NOS_DICT_SUBSCRIPT_r12",
     [_GUARD_NOS_DICT_SUBSCRIPT_r22] = "_GUARD_NOS_DICT_SUBSCRIPT_r22",
     [_GUARD_NOS_DICT_SUBSCRIPT_r33] = "_GUARD_NOS_DICT_SUBSCRIPT_r33",
+    [_GUARD_NOS_EXACT_INT] = "_GUARD_NOS_EXACT_INT",
+    [_GUARD_NOS_EXACT_INT_r02] = "_GUARD_NOS_EXACT_INT_r02",
+    [_GUARD_NOS_EXACT_INT_r12] = "_GUARD_NOS_EXACT_INT_r12",
+    [_GUARD_NOS_EXACT_INT_r22] = "_GUARD_NOS_EXACT_INT_r22",
+    [_GUARD_NOS_EXACT_INT_r33] = "_GUARD_NOS_EXACT_INT_r33",
     [_GUARD_NOS_FLOAT] = "_GUARD_NOS_FLOAT",
     [_GUARD_NOS_FLOAT_r02] = "_GUARD_NOS_FLOAT_r02",
     [_GUARD_NOS_FLOAT_r12] = "_GUARD_NOS_FLOAT_r12",
@@ -6321,6 +6357,8 @@ int _PyUop_num_popped(int opcode, int oparg)
             return 0;
         case _GUARD_TOS_INT:
             return 0;
+        case _GUARD_NOS_EXACT_INT:
+            return 0;
         case _GUARD_TOS_EXACT_INT:
             return 0;
         case _GUARD_NOS_OVERFLOWED:
@@ -6384,6 +6422,8 @@ int _PyUop_num_popped(int opcode, int oparg)
         case _GUARD_BINARY_OP_EXTEND:
             return 0;
         case _BINARY_OP_EXTEND:
+            return 2;
+        case _BINARY_OP_EXTEND_INT:
             return 2;
         case _BINARY_SLICE:
             return 3;
