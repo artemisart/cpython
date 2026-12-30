@@ -119,6 +119,10 @@ PyAPI_FUNC(_PyStackRef) _PyCompactLong_Subtract(PyLongObject *left, PyLongObject
 
 #if defined(HAVE_GCC_UINT128_T) && PYLONG_BITS_IN_DIGIT == 30
 #  define _PyLong_HAVE_INT128 1
+extern PyObject* _PyLong_FromInt128(__int128_t value);
+
+// Add v to *total if its absolute value fits in 64 bits, else return 0.
+extern int _PyLong_AddToInt128(PyLongObject *v, __int128_t *total);
 #else
 #  define _PyLong_HAVE_INT128 0
 #endif

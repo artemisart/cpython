@@ -2213,6 +2213,12 @@ class BuiltinTest(ComplexesAreIdenticalMixin, unittest.TestCase):
         self.assertEqual(sum(iter(list(range(2,8)))), 27)
         self.assertEqual(sum(Squares(10)), 285)
         self.assertEqual(sum(iter(Squares(10))), 285)
+        for x in (2**30, 2**62, 2**63, 2**64 - 1, 2**64, 2**100, 2**200):
+            with self.subTest(x=x):
+                self.assertEqual(sum([x] * 9), 9 * x)
+                self.assertEqual(sum([x] * 9, -x), 8 * x)
+                self.assertEqual(sum([-x, 1, True, -x, -x]), 2 - 3 * x)
+                self.assertEqual(sum([1, x, 0.5]), x + 1 + 0.5)
         self.assertEqual(sum([[1], [2], [3]], []), [1, 2, 3])
 
         self.assertEqual(sum(range(10), 1000), 1045)

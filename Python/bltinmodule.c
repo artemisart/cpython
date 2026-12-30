@@ -2715,6 +2715,58 @@ cs_to_double(CompensatedSum total)
     return total.hi;
 }
 
+/* The running total of the ints in sum(). */
+
+#if _PyLong_HAVE_INT128
+typedef __int128_t int_total;
+#else
+typedef Py_ssize_t int_total;
+#endif
+
+/* Add an int to the total.  Return 0 if the total may overflow. */
+static inline int
+int_total_add(int_total *total, PyLongObject *v)
+{
+    /* Single digits are common, fast, and cannot overflow on unpacking. */
+#if _PyLong_HAVE_INT128
+    if (_PyLong_IsCompact(v)) {
+        *total += _PyLong_CompactValue(v);
+        return 1;
+    }
+    /* It takes more than 2**62 ints of up to 64 bits to overflow the total. */
+    return _PyLong_AddToInt128(v, total);
+#else
+    Py_ssize_t b;
+    if (_PyLong_IsCompact(v)) {
+        b = _PyLong_CompactValue(v);
+    }
+    else {
+        int overflow;
+        b = PyLong_AsLongAndOverflow((PyObject *)v, &overflow);
+        if (overflow) {
+            return 0;
+        }
+    }
+    if (*total >= 0 ? (b > PY_SSIZE_T_MAX - *total)
+                    : (b < PY_SSIZE_T_MIN - *total))
+    {
+        return 0;
+    }
+    *total += b;
+    return 1;
+#endif
+}
+
+static PyObject *
+int_total_as_int(int_total total)
+{
+#if _PyLong_HAVE_INT128
+    return _PyLong_FromInt128(total);
+#else
+    return PyLong_FromSsize_t(total);
+#endif
+}
+
 /*[clinic input]
 @permit_long_summary
 sum as builtin_sum
@@ -2776,10 +2828,9 @@ builtin_sum_impl(PyObject *module, PyObject *iterable, PyObject *start)
        to the more general routine.
     */
     if (PyLong_CheckExact(result)) {
-        int overflow;
-        Py_ssize_t i_result = PyLong_AsLongAndOverflow(result, &overflow);
+        int_total i_result = 0;
         /* If this already overflowed, don't even enter the loop. */
-        if (overflow == 0) {
+        if (int_total_add(&i_result, (PyLongObject *)result)) {
             Py_SETREF(result, NULL);
         }
         while(result == NULL) {
@@ -2788,29 +2839,16 @@ builtin_sum_impl(PyObject *module, PyObject *iterable, PyObject *start)
                 Py_DECREF(iter);
                 if (PyErr_Occurred())
                     return NULL;
-                return PyLong_FromSsize_t(i_result);
+                return int_total_as_int(i_result);
             }
-            if (PyLong_CheckExact(item) || PyBool_Check(item)) {
-                Py_ssize_t b;
-                overflow = 0;
-                /* Single digits are common, fast, and cannot overflow on unpacking. */
-                if (_PyLong_IsCompact((PyLongObject *)item)) {
-                    b = _PyLong_CompactValue((PyLongObject *)item);
-                }
-                else {
-                    b = PyLong_AsLongAndOverflow(item, &overflow);
-                }
-                if (overflow == 0 &&
-                    (i_result >= 0 ? (b <= PY_SSIZE_T_MAX - i_result)
-                                   : (b >= PY_SSIZE_T_MIN - i_result)))
-                {
-                    i_result += b;
-                    Py_DECREF(item);
-                    continue;
-                }
+            if ((PyLong_CheckExact(item) || PyBool_Check(item))
+                && int_total_add(&i_result, (PyLongObject *)item))
+            {
+                Py_DECREF(item);
+                continue;
             }
             /* Either overflowed or is not an int. Restore real objects and process normally */
-            result = PyLong_FromSsize_t(i_result);
+            result = int_total_as_int(i_result);
             if (result == NULL) {
                 Py_DECREF(item);
                 Py_DECREF(iter);

@@ -500,6 +500,30 @@ long_as_word(const PyLongObject *v, uint64_t *result)
     return 0;
 }
 
+#if WIDE_IS_INT128
+PyObject *
+_PyLong_FromInt128(__int128_t value)
+{
+    return (PyObject *)long_from_wide(value);
+}
+
+int
+_PyLong_AddToInt128(PyLongObject *v, __int128_t *total)
+{
+    uint64_t abs_v;
+    if (!long_as_word(v, &abs_v)) {
+        return 0;
+    }
+    if (_PyLong_IsNegative(v)) {
+        *total -= abs_v;
+    }
+    else {
+        *total += abs_v;
+    }
+    return 1;
+}
+#endif
+
 /* Create a new medium int object from a medium int.
  * Do not raise. Return NULL if not medium or can't allocate. */
 static inline _PyStackRef
