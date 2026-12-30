@@ -608,6 +608,114 @@ Fibonacci(30,000), loop                   1.8x
 - Noise: the two builds of ``main`` differ by less than 1% in two thirds of
   the int results, and by less than 5% in 95% of them.
 
+Ints up to 64 bits, with 30-bit digits
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Branch: `claude/project-thread-rtf931`_ (``50fc540``)
+
+CPython has fast paths for ints of one digit (30 bits). This branch adds them
+for ints of up to 64 bits and keeps the format of ints:
+
+- The operators, ``pow()``, comparisons and conversions compute with one or two
+  machine words instead of a loop over the digits.
+- The interpreter's specialized instructions for ``+ - *`` and comparisons
+  accept these ints, and a new one handles the other operators.
+- ``str()``, ``int("...")`` and ``sum()`` use faster algorithms, and dicts, sets,
+  sorting, ``in``, ``min()`` and ``max()`` compare ints directly.
+- Freed ints of up to 64 bits are kept for reuse, with upstream pull request
+  `162173`_ by Cody Maloney, included unchanged.
+
+It is measured on x86-64 Linux (Xeon, 2.1 GHz) against two builds of upstream
+``main`` (``e8b5ab6``), all built like uv's Python: Clang 23, PGO, full LTO and
+BOLT. The JIT is built but off.
+
+**Int operations**, by size of x. The "cached" ints are 700 and 13. Values
+below 1x are slower:
+
+====================  ======  =======  =======  =======
+Operation             cached  30 bits  60 bits  64 bits
+====================  ======  =======  =======  =======
+``x + y``             0.97x   0.97x    1.5x     1.1x
+``x - y``             0.92x   1.1x     1.6x     1.2x
+``x * y``             1.0x    1.7x     2.0x     1.9x
+``x // y``            1.1x    1.1x     1.2x     1.1x
+``x % y``             1.2x    1.1x     3.0x     2.6x
+``x / y``             1.1x    1.1x     4.4x     4.4x
+``x & y``             1.1x    1.2x     1.6x     1.4x
+``x | y``             0.98x   1.2x     1.7x     1.4x
+``x ^ y``             0.97x   1.2x     1.8x     1.4x
+``x << 7``            1.2x    1.5x     1.5x     1.3x
+``x >> 7``            1.1x    1.2x     1.5x     1.3x
+``-x``                1.1x    1.1x     1.5x     1.3x
+``x < y``             0.97x   0.99x    1.3x     1.2x
+``x == y``            1.0x    1.0x     1.4x     1.2x
+``x**2``              1.2x    1.4x     2.2x     2.2x
+``pow(x, 65537, y)``  2.1x    3.2x     9.4x     9.8x
+``d[x]``              1.0x    1.4x     1.5x     1.4x
+``x in list``         2.3x    1.8x     1.5x     1.6x
+``sorted(list)``      1.1x    1.0x     1.5x     1.5x
+``sum(list)``         0.97x   0.96x    2.9x     3.2x
+``max(list)``         1.7x    1.4x     1.4x     1.5x
+``hash(x)``           1.1x    1.0x     1.3x     1.2x
+``float(x)``          0.96x   0.96x    2.0x     2.0x
+``str(x)``            1.1x    1.2x     1.6x     1.7x
+``int("...")``        1.1x    1.1x     1.3x     1.3x
+``x.to_bytes(20)``    0.94x   0.91x    0.93x    0.91x
+``array("Q", list)``  0.94x   1.0x     2.5x     2.5x
+``list(array("Q"))``  0.80x   1.0x     0.98x    1.0x
+====================  ======  =======  =======  =======
+
+The average over all 60 or so operations measured is 1.09x for cached ints,
+1.15x at 30 bits, 1.56x at 60 bits, 1.47x at 64 bits, and 1.17x at 150 bits,
+which has no fast path for most operators but gains from the other changes.
+
+**Small programs** written in Python (1.31x on average):
+
+==========================  =======
+Program                     Speedup
+==========================  =======
+Euclid's algorithm          1.84x
+Modular power, 61 bits      1.74x
+Random numbers, 31-bit LCG  1.65x
+Bitboards                   1.52x
+CRC-32                      1.45x
+Dictionary with int keys    1.41x
+xorshift64 random numbers   1.41x
+FNV-1a hash                 1.37x
+Timestamps in nanoseconds   1.36x
+SplitMix64 random numbers   1.34x
+Fibonacci up to 90          1.27x
+Collatz sequence            1.10x
+Sum of the digits           1.03x
+Recursive Fibonacci         0.99x
+Float loop                  0.97x
+Prime sieve                 0.96x
+==========================  =======
+
+**pyperformance** (1.14.0) is 1.01x faster on average over 120 benchmarks, in
+two runs. ``crypto_pyaes`` is 1.39x faster, ``deepcopy_memo`` 1.11x,
+``meteor_contest`` 1.08x and ``spectral_norm`` 1.07x. Most of the others change
+by less than the noise.
+
+- Slower: ``x - y`` and ``x + y`` on cached ints by 0.2 to 0.5 ns (0.92x to
+  0.97x), ``list(array("Q"))`` with cached ints (0.80x), and
+  ``x.to_bytes(20)`` (0.91x to 0.94x).
+- ``unpack_sequence`` runs at 0.90x and ``coroutines`` at 0.93x in
+  pyperformance. The branch does not change unpacking, and the two identical
+  builds of ``main`` differ by 22% and 9% on these two, so this is probably the
+  code layout.
+- ``sum()`` of ints and floats can give a different last digit when the ints
+  add up to more than 63 bits. It then uses the more accurate float summation
+  that it already used below 63 bits.
+- Without a 128-bit C type (MSVC, 32-bit systems), only ints of up to 60 bits
+  have fast paths. These systems, ARM and macOS are not measured.
+- Compared with the 60-bit digits above, this gains more at 61 to 64 bits and
+  for ``x / y``, but less for ``+``, ``-`` and ``&`` at 31 to 60 bits, and
+  nothing for large ints.
+- Open pull requests `159688`_ and `162173`_ overlap with a part of this.
+- Noise: the two builds of ``main`` differ by more than 5% in 13 of the 295
+  int results. ``sorted(list)`` at 30 bits is one of them.
+
 Longer inputs for PGO training
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -660,6 +768,7 @@ text, the other copyright holders and the history of the software.
 .. _range-iter-inline: https://github.com/artemisart/cpython/tree/range-iter-inline
 .. _claude/project-thread-67bs20: https://github.com/artemisart/cpython/tree/claude/project-thread-67bs20
 .. _claude/project-thread-dt1vr2: https://github.com/artemisart/cpython/tree/claude/project-thread-dt1vr2
+.. _claude/project-thread-rtf931: https://github.com/artemisart/cpython/tree/claude/project-thread-rtf931
 .. _claude/project-thread-mabujr: https://github.com/artemisart/cpython/tree/claude/project-thread-mabujr
 .. _vec/all: https://github.com/artemisart/cpython/tree/vec/all
 .. _inline-long-from-long-for-iter-range: https://github.com/artemisart/cpython/tree/inline-long-from-long-for-iter-range
@@ -673,3 +782,5 @@ text, the other copyright holders and the history of the software.
 .. _157744: https://github.com/python/cpython/pull/157744
 .. _157751: https://github.com/python/cpython/pull/157751
 .. _164656: https://github.com/python/cpython/pull/164656
+.. _159688: https://github.com/python/cpython/pull/159688
+.. _162173: https://github.com/python/cpython/pull/162173
