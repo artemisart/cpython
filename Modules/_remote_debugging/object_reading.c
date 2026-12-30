@@ -300,7 +300,8 @@ read_py_long(
     for (Py_ssize_t i = size; i-- > 0;) {
         if (digits[i] >= PyLong_BASE) {
             PyErr_Format(PyExc_RuntimeError,
-                "Invalid PyLong digit: %u (base %u)", digits[i], PyLong_BASE);
+                "Invalid PyLong digit: %llu (base %llu)",
+                (unsigned long long)digits[i], (unsigned long long)PyLong_BASE);
             set_exception_cause(unwinder, PyExc_RuntimeError,
                 "Invalid PyLong digit (corrupted remote memory)");
             goto error;

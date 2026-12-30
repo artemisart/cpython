@@ -251,7 +251,7 @@ General options
 
    By default, the digit size is 30.
 
-   Define :c:macro:`PYLONG_BITS_IN_DIGIT` to ``15`` or ``30``.
+   Define :c:macro:`PYLONG_BITS_IN_DIGIT` to ``15``, ``30`` or ``60``.
 
    See :data:`sys.int_info.bits_per_digit <sys.int_info>`.
 

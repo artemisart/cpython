@@ -25,7 +25,18 @@ class int "PyObject *" "&PyLong_Type"
 [clinic start generated code]*/
 /*[clinic end generated code: output=da39a3ee5e6b4b0d input=ec0275e3422a36e3]*/
 
-#define medium_value(x) ((stwodigits)_PyLong_CompactValue(x))
+/* Types wide enough for the sum and the difference of two single-digit ints.
+   With 60-bit digits, two digits need a slower 128-bit type: use it only for
+   products and divisions. */
+#if PYLONG_BITS_IN_DIGIT == 60
+typedef uint64_t ucompact;
+typedef int64_t scompact;
+#else
+typedef twodigits ucompact;
+typedef stwodigits scompact;
+#endif
+
+#define medium_value(x) ((scompact)_PyLong_CompactValue(x))
 
 #define IS_SMALL_INT(ival) _PY_IS_SMALL_INT(ival)
 #define IS_SMALL_UINT(ival) ((ival) < _PY_NSMALLPOSINTS)
@@ -51,11 +62,11 @@ _Py_DECREF_INT(PyLongObject *op)
 }
 
 static inline int
-is_medium_int(stwodigits x)
+is_medium_int(scompact x)
 {
     /* Take care that we are comparing unsigned values. */
-    twodigits x_plus_mask = ((twodigits)x) + PyLong_MASK;
-    return x_plus_mask < ((twodigits)PyLong_MASK) + PyLong_BASE;
+    ucompact x_plus_mask = ((ucompact)x) + PyLong_MASK;
+    return x_plus_mask < ((ucompact)PyLong_MASK) + PyLong_BASE;
 }
 
 static PyObject *
@@ -69,7 +80,7 @@ static PyLongObject *
 maybe_small_long(PyLongObject *v)
 {
     if (v && _PyLong_IsCompact(v)) {
-        stwodigits ival = medium_value(v);
+        scompact ival = medium_value(v);
         if (IS_SMALL_INT(ival)) {
             _Py_DECREF_INT(v);
             return (PyLongObject *)get_small_int((sdigit)ival);
@@ -82,7 +93,11 @@ maybe_small_long(PyLongObject *v)
  * both operands contain more than KARATSUBA_CUTOFF digits (this
  * being an internal Python int digit, in base BASE).
  */
+#if PYLONG_BITS_IN_DIGIT == 60
+#define KARATSUBA_CUTOFF 35
+#else
 #define KARATSUBA_CUTOFF 70
+#endif
 #define KARATSUBA_SQUARE_CUTOFF (2 * KARATSUBA_CUTOFF)
 
 /* For exponentiation, use the binary left-to-right algorithm unless the
@@ -226,7 +241,7 @@ _PyLong_Copy(PyLongObject *src)
     int sign;
 
     if (_PyLong_IsCompact(src)) {
-        stwodigits ival = medium_value(src);
+        scompact ival = medium_value(src);
         if (IS_SMALL_INT(ival)) {
             return get_small_int((sdigit)ival);
         }
@@ -275,7 +290,6 @@ _PyLong_FromLarge(stwodigits ival)
 {
     twodigits abs_ival;
     int sign;
-    assert(!is_medium_int(ival));
 
     if (ival < 0) {
         /* negate: can't write this as abs_ival = -ival since that
@@ -311,7 +325,7 @@ _PyLong_FromLarge(stwodigits ival)
 
 /* Create a new int object from a C word-sized int */
 static inline PyLongObject *
-_PyLong_FromSTwoDigits(stwodigits x)
+_PyLong_FromSTwoDigits(scompact x)
 {
     if (IS_SMALL_INT(x)) {
         return (PyLongObject*)get_small_int((sdigit)x);
@@ -326,7 +340,7 @@ _PyLong_FromSTwoDigits(stwodigits x)
 /* Create a new medium int object from a medium int.
  * Do not raise. Return NULL if not medium or can't allocate. */
 static inline _PyStackRef
-medium_from_stwodigits(stwodigits x)
+medium_from_stwodigits(scompact x)
 {
     if (IS_SMALL_INT(x)) {
         return PyStackRef_FromPyObjectBorrow(get_small_int((sdigit)x));
@@ -1061,6 +1075,34 @@ _PyLong_FromByteArray(const unsigned char* bytes, size_t n,
        8-bit bytes and (probably) 15-bit Python digits.*/
     {
         size_t i;
+#if PYLONG_BITS_IN_DIGIT == 60
+        digit carry = 1;                        /* for 2's-comp calculation */
+        digit accum = 0;                        /* sliding register */
+        unsigned int accumbits = 0;             /* number of bits in accum */
+        const unsigned char* p = pstartbyte;
+
+        /* Same as below, but without a 128-bit accum. */
+        for (i = 0; i < numsignificantbytes; ++i, p += incr) {
+            digit thisbyte = *p;
+            if (is_signed) {
+                thisbyte = (0xff ^ thisbyte) + carry;
+                carry = thisbyte >> 8;
+                thisbyte &= 0xff;
+            }
+            /* This can shift bits out of accum: they are read again from
+               thisbyte once the digit is stored. */
+            accum |= thisbyte << accumbits;
+            accumbits += 8;
+            if (accumbits >= PyLong_SHIFT) {
+                assert(idigit < ndigits);
+                v->long_value.ob_digit[idigit] = accum & PyLong_MASK;
+                ++idigit;
+                accumbits -= PyLong_SHIFT;
+                assert(accumbits < 8);
+                accum = thisbyte >> (8 - accumbits);
+            }
+        }
+#else
         twodigits carry = 1;                    /* for 2's-comp calculation */
         twodigits accum = 0;                    /* sliding register */
         unsigned int accumbits = 0;             /* number of bits in accum */
@@ -1089,6 +1131,7 @@ _PyLong_FromByteArray(const unsigned char* bytes, size_t n,
                 assert(accumbits < PyLong_SHIFT);
             }
         }
+#endif
         assert(accumbits < PyLong_SHIFT);
         if (accumbits) {
             assert(idigit < ndigits);
@@ -1114,7 +1157,7 @@ _PyLong_AsByteArray(PyLongObject* v,
 {
     Py_ssize_t i;               /* index into v->long_value.ob_digit */
     Py_ssize_t ndigits;         /* number of digits */
-    twodigits accum;            /* sliding register */
+    ucompact accum;             /* sliding register */
     unsigned int accumbits;     /* # bits in accum */
     int do_twos_comp;           /* store 2's-comp?  is_signed and v < 0 */
     digit carry;                /* for computing 2's-comp */
@@ -1164,6 +1207,9 @@ _PyLong_AsByteArray(PyLongObject* v,
     carry = do_twos_comp ? 1 : 0;
     for (i = 0; i < ndigits; ++i) {
         digit thisdigit = v->long_value.ob_digit[i];
+#if PYLONG_BITS_IN_DIGIT == 60
+        unsigned int oldbits = accumbits;
+#endif
         if (do_twos_comp) {
             thisdigit = (thisdigit ^ PyLong_MASK) + carry;
             carry = thisdigit >> PyLong_SHIFT;
@@ -1172,7 +1218,7 @@ _PyLong_AsByteArray(PyLongObject* v,
         /* Because we're going LSB to MSB, thisdigit is more
            significant than what's already in accum, so needs to be
            prepended to accum. */
-        accum |= (twodigits)thisdigit << accumbits;
+        accum |= (ucompact)thisdigit << accumbits;
 
         /* The most-significant digit may be (probably is) at least
            partly empty. */
@@ -1181,14 +1227,31 @@ _PyLong_AsByteArray(PyLongObject* v,
              * although for signed conversion we need later to
              * make sure at least one sign bit gets stored. */
             digit s = do_twos_comp ? thisdigit ^ PyLong_MASK : thisdigit;
+#if PYLONG_BITS_IN_DIGIT == 60
+            accumbits += bit_length_digit(s);
+#else
             while (s != 0) {
                 s >>= 1;
                 accumbits++;
             }
+#endif
         }
         else
             accumbits += PyLong_SHIFT;
 
+#if PYLONG_BITS_IN_DIGIT == 60
+        /* Up to 3 bits of thisdigit were shifted out of accum: store the first
+           byte, then read accum again from thisdigit. */
+        if (accumbits >= 8) {
+            if (j >= n)
+                goto Overflow;
+            ++j;
+            *p = (unsigned char)(accum & 0xff);
+            p += pincr;
+            accum = thisdigit >> (8 - oldbits);
+            accumbits -= 8;
+        }
+#endif
         /* Store as many bytes as possible. */
         while (accumbits >= 8) {
             if (j >= n)
@@ -1212,7 +1275,7 @@ _PyLong_AsByteArray(PyLongObject* v,
             /* Fill leading bits of the byte with sign bits
                (appropriately pretending that the int had an
                infinite supply of sign bits). */
-            accum |= (~(twodigits)0) << accumbits;
+            accum |= (~(ucompact)0) << accumbits;
         }
         *p = (unsigned char)(accum & 0xff);
         p += pincr;
@@ -1906,14 +1969,23 @@ static digit
 v_lshift(digit *z, digit *a, Py_ssize_t m, int d)
 {
     Py_ssize_t i;
-    twodigits carry = 0;
 
     assert(0 <= d && d < PyLong_SHIFT);
+#if PYLONG_BITS_IN_DIGIT == 60
+    digit carry = 0;
+    for (i=0; i < m; i++) {
+        digit x = a[i];
+        z[i] = ((x << d) & PyLong_MASK) | carry;
+        carry = x >> (PyLong_SHIFT - d);
+    }
+#else
+    twodigits carry = 0;
     for (i=0; i < m; i++) {
         twodigits acc = (twodigits)a[i] << d | carry;
         z[i] = (digit)acc & PyLong_MASK;
         carry = acc >> PyLong_SHIFT;
     }
+#endif
     return (digit)carry;
 }
 
@@ -1924,17 +1996,139 @@ static digit
 v_rshift(digit *z, digit *a, Py_ssize_t m, int d)
 {
     Py_ssize_t i;
-    twodigits carry = 0;
-    twodigits mask = ((twodigits)1 << d) - 1U;
 
     assert(0 <= d && d < PyLong_SHIFT);
+#if PYLONG_BITS_IN_DIGIT == 60
+    digit carry = 0;
+    digit mask = ((digit)1 << d) - 1U;
+    for (i=m; i-- > 0;) {
+        digit x = a[i];
+        z[i] = (x >> d) | (carry << (PyLong_SHIFT - d));
+        carry = x & mask;
+    }
+#else
+    twodigits carry = 0;
+    twodigits mask = ((twodigits)1 << d) - 1U;
     for (i=m; i-- > 0;) {
         twodigits acc = carry << PyLong_SHIFT | a[i];
         carry = acc & mask;
         z[i] = (digit)(acc >> d);
     }
+#endif
     return (digit)carry;
 }
+
+#if PYLONG_BITS_IN_DIGIT == 60
+/* Compilers call a slow library function to divide a 128-bit integer by a
+   64-bit one, so divide two digits by one digit with the functions below. */
+
+/* Return (hi * PyLong_BASE + lo) / d, and store the remainder in *rem.
+   hi must be less than d, so that the quotient fits in a digit. */
+static inline digit
+divrem_2by1(digit hi, digit lo, digit d, digit *rem)
+{
+    assert(hi < d && lo <= PyLong_MASK && d <= PyLong_MASK);
+#ifdef __x86_64__
+    uint64_t q, r;
+    __asm__("divq %4"
+            : "=a" (q), "=d" (r)
+            : "a" (hi << PyLong_SHIFT | lo), "d" (hi >> (64 - PyLong_SHIFT)),
+              "r" ((uint64_t)d)
+            : "cc");
+    *rem = r;
+    return q;
+#else
+    twodigits n = (twodigits)hi << PyLong_SHIFT | lo;
+    digit q = (digit)(n / d);
+    *rem = lo - q * d + (hi << PyLong_SHIFT);
+    return q;
+#endif
+}
+
+/* "Improved division by invariant integers", Niels Möller and Torbjörn
+   Granlund (2011), with 60-bit words: algorithm 4 divides two digits by a
+   normalized digit d (its top bit is set) with two multiplications, using
+   v = (PyLong_BASE**2 - 1) / d - PyLong_BASE. */
+static inline digit
+divrem_reciprocal(digit d)
+{
+    assert(d >> (PyLong_SHIFT - 1) == 1);
+    digit rem;
+    return divrem_2by1(PyLong_MASK - d, PyLong_MASK, d, &rem);
+}
+
+/* Ask for a conditional move rather than a branch. */
+#if _Py__has_builtin(__builtin_unpredictable)
+#  define UNPREDICTABLE(cond) __builtin_unpredictable(cond)
+#else
+#  define UNPREDICTABLE(cond) (cond)
+#endif
+
+static inline digit
+divrem_2by1_preinv(digit hi, digit lo, digit d, digit v, digit *rem)
+{
+    assert(hi < d && lo <= PyLong_MASK);
+    assert(d >> (PyLong_SHIFT - 1) == 1);
+    twodigits p = (twodigits)v * hi + ((twodigits)hi << PyLong_SHIFT | lo);
+    digit q = (digit)(p >> PyLong_SHIFT) + 1;
+    digit r = (lo - q * d) & PyLong_MASK;
+    int too_large = UNPREDICTABLE(r > ((digit)p & PyLong_MASK));
+    q -= too_large;
+    r = too_large ? (r + d) & PyLong_MASK : r;
+    if (r >= d) {   /* rare */
+        q++;
+        r -= d;
+    }
+    *rem = r;
+    return q & PyLong_MASK;
+}
+
+/* Divide pin[0:size] by n.  Store the quotient in pout unless it is NULL, and
+   return the remainder.  pout can be the same as pin. */
+static inline digit
+divrem1_digits(digit *pout, digit *pin, Py_ssize_t size, digit n)
+{
+    assert(n > 0 && n <= PyLong_MASK);
+    if (size == 0) {
+        return 0;
+    }
+    /* No need for a 128-bit dividend for the first digit. */
+    digit rem = pin[--size];
+    digit q = rem / n;
+    rem %= n;
+    if (pout != NULL) {
+        pout[size] = q;
+    }
+    if (size <= 2) {
+        while (--size >= 0) {
+            q = divrem_2by1(rem, pin[size], n, &rem);
+            if (pout != NULL) {
+                pout[size] = q;
+            }
+        }
+        return rem;
+    }
+
+    /* Shift both the divisor and the dividend left to normalize the divisor:
+       the quotient stays the same. */
+    int shift = PyLong_SHIFT - bit_length_digit(n);
+    digit d = n << shift;
+    digit v = divrem_reciprocal(d);
+    digit cur = pin[size - 1];
+    rem = rem << shift | cur >> (PyLong_SHIFT - shift);
+    while (--size >= 0) {
+        digit next = size > 0 ? pin[size - 1] : 0;
+        digit lo = ((cur << shift) & PyLong_MASK)
+                   | next >> (PyLong_SHIFT - shift);
+        q = divrem_2by1_preinv(rem, lo, d, v, &rem);
+        if (pout != NULL) {
+            pout[size] = q;
+        }
+        cur = next;
+    }
+    return rem >> shift;
+}
+#endif
 
 /* Divide long pin, w/ size digits, by non-zero digit n, storing quotient
    in pout, and returning the remainder.  pin and pout point at the LSD.
@@ -1960,6 +2154,9 @@ v_rshift(digit *z, digit *a, Py_ssize_t m, int d)
 static digit
 inplace_divrem1(digit *pout, digit *pin, Py_ssize_t size, digit n)
 {
+#if PYLONG_BITS_IN_DIGIT == 60
+    return divrem1_digits(pout, pin, size, n);
+#else
     digit remainder = 0;
 
     assert(n > 0 && n <= PyLong_MASK);
@@ -1972,6 +2169,7 @@ inplace_divrem1(digit *pout, digit *pin, Py_ssize_t size, digit n)
         pout[size] = quotient;
     }
     return remainder;
+#endif
 }
 
 
@@ -1999,12 +2197,16 @@ divrem1(PyLongObject *a, digit n, digit *prem)
 static digit
 inplace_rem1(digit *pin, Py_ssize_t size, digit n)
 {
+#if PYLONG_BITS_IN_DIGIT == 60
+    return divrem1_digits(NULL, pin, size, n);
+#else
     twodigits rem = 0;
 
     assert(n > 0 && n <= PyLong_MASK);
     while (--size >= 0)
         rem = ((rem << PyLong_SHIFT) | pin[size]) % n;
     return (digit)rem;
+#endif
 }
 
 /* Get the remainder of an integer divided by a digit, returning
@@ -2140,7 +2342,7 @@ long_to_decimal_string_internal(PyObject *aa,
     }
 
 #if WITH_PYLONG_MODULE
-    if (size_a > 1000) {
+    if (size_a > 30000 / PyLong_SHIFT) {
         /* Switch to _pylong.int_to_decimal_string(). */
         return pylong_int_to_decimal_string(aa,
                                             p_output,
@@ -2188,10 +2390,28 @@ long_to_decimal_string_internal(PyObject *aa,
     for (i = size_a; --i >= 0; ) {
         digit hi = pin[i];
         for (j = 0; j < size; j++) {
+#if PYLONG_BITS_IN_DIGIT == 60
+            /* (PyLong_BASE**2 - 1) / _PyLong_DECIMAL_BASE - PyLong_BASE */
+            const digit inv = 176306491178068896;
+            /* Divide pout[j] * PyLong_BASE + hi by _PyLong_DECIMAL_BASE.  Only
+               add hi at the end: this way the multiplications don't wait for
+               the previous iteration.  q can be too small by up to 3: then r
+               is at most 4 * _PyLong_DECIMAL_BASE - 1, so it doesn't matter
+               that it is computed modulo 2**64. */
+            digit q = pout[j]
+                + (digit)(((twodigits)inv * pout[j]) >> PyLong_SHIFT);
+            digit r = (pout[j] << PyLong_SHIFT) - q * _PyLong_DECIMAL_BASE + hi;
+            digit carry = (r >= _PyLong_DECIMAL_BASE);
+            carry += (r >= 2 * _PyLong_DECIMAL_BASE);
+            carry += (r >= 3 * _PyLong_DECIMAL_BASE);
+            pout[j] = r - carry * _PyLong_DECIMAL_BASE;
+            hi = q + carry;
+#else
             twodigits z = (twodigits)pout[j] << PyLong_SHIFT | hi;
             hi = (digit)(z / _PyLong_DECIMAL_BASE);
             pout[j] = (digit)(z - (twodigits)hi *
                               _PyLong_DECIMAL_BASE);
+#endif
         }
         while (hi) {
             pout[size++] = hi % _PyLong_DECIMAL_BASE;
@@ -2250,16 +2470,38 @@ long_to_decimal_string_internal(PyObject *aa,
         }
     }
 
+#if PYLONG_BITS_IN_DIGIT == 60
+/* Split the digit in two halves: 32-bit divisions by 10 are faster. */
+#define WRITE_FULL_DIGIT(p)                                           \
+    do {                                                              \
+        uint32_t low = (uint32_t)(rem % 1000000000);                  \
+        uint32_t high = (uint32_t)(rem / 1000000000);                 \
+        for (j = 0; j < _PyLong_DECIMAL_SHIFT / 2; j++) {             \
+            *--p = '0' + low % 10;                                    \
+            low /= 10;                                                \
+        }                                                             \
+        for (j = 0; j < _PyLong_DECIMAL_SHIFT / 2; j++) {             \
+            *--p = '0' + high % 10;                                   \
+            high /= 10;                                               \
+        }                                                             \
+    } while (0)
+#else
+#define WRITE_FULL_DIGIT(p)                                           \
+    do {                                                              \
+        for (j = 0; j < _PyLong_DECIMAL_SHIFT; j++) {                 \
+            *--p = '0' + rem % 10;                                    \
+            rem /= 10;                                                \
+        }                                                             \
+    } while (0)
+#endif
+
 #define WRITE_DIGITS(p)                                               \
     do {                                                              \
         /* pout[0] through pout[size-2] contribute exactly            \
            _PyLong_DECIMAL_SHIFT digits each */                       \
         for (i=0; i < size - 1; i++) {                                \
             rem = pout[i];                                            \
-            for (j = 0; j < _PyLong_DECIMAL_SHIFT; j++) {             \
-                *--p = '0' + rem % 10;                                \
-                rem /= 10;                                            \
-            }                                                         \
+            WRITE_FULL_DIGIT(p);                                      \
         }                                                             \
         /* pout[size-1]: always produce at least one decimal digit */ \
         rem = pout[i];                                                \
@@ -2312,6 +2554,7 @@ long_to_decimal_string_internal(PyObject *aa,
         }
     }
 
+#undef WRITE_FULL_DIGIT
 #undef WRITE_DIGITS
 #undef WRITE_UNICODE_DIGITS
 
@@ -2499,6 +2742,11 @@ long_format_binary(PyObject *aa, int base, int alternate,
             return -1;
     }
 
+#if PYLONG_BITS_IN_DIGIT == 60
+    /* 60 is a multiple of bits, so accum is empty after each digit. */
+    assert(PyLong_SHIFT % bits == 0);
+#endif
+
 #define WRITE_DIGITS(p)                                                 \
     do {                                                                \
         if (size_a == 0) {                                              \
@@ -2506,11 +2754,11 @@ long_format_binary(PyObject *aa, int base, int alternate,
         }                                                               \
         else {                                                          \
             /* JRH: special case for power-of-2 bases */                \
-            twodigits accum = 0;                                        \
+            ucompact accum = 0;                                         \
             int accumbits = 0;   /* # of bits in accum */               \
             Py_ssize_t i;                                               \
             for (i = 0; i < size_a; ++i) {                              \
-                accum |= (twodigits)a->long_value.ob_digit[i] << accumbits;        \
+                accum |= (ucompact)a->long_value.ob_digit[i] << accumbits; \
                 accumbits += PyLong_SHIFT;                              \
                 assert(accumbits >= bits);                              \
                 do {                                                    \
@@ -2724,7 +2972,7 @@ long_from_binary_base(const char *start, const char *end, Py_ssize_t digits, int
     int bits_per_char;
     Py_ssize_t n;
     PyLongObject *z;
-    twodigits accum;
+    ucompact accum;
     int bits_in_accum;
     digit *pdigit;
 
@@ -2733,6 +2981,10 @@ long_from_binary_base(const char *start, const char *end, Py_ssize_t digits, int
     for (bits_per_char = -1; n; ++bits_per_char) {
         n >>= 1;
     }
+#if PYLONG_BITS_IN_DIGIT == 60
+    /* 60 is a multiple of bits_per_char, so accum holds at most 60 bits. */
+    assert(PyLong_SHIFT % bits_per_char == 0);
+#endif
 
     /* n <- the number of Python digits needed,
             = ceiling((digits * bits_per_char) / PyLong_SHIFT). */
@@ -2762,7 +3014,7 @@ long_from_binary_base(const char *start, const char *end, Py_ssize_t digits, int
         }
         k = (int)_PyLong_DigitValue[Py_CHARMASK(*p)];
         assert(k >= 0 && k < base);
-        accum |= (twodigits)k << bits_in_accum;
+        accum |= (ucompact)k << bits_in_accum;
         bits_in_accum += bits_per_char;
         if (bits_in_accum >= PyLong_SHIFT) {
             *pdigit++ = (digit)(accum & PyLong_MASK);
@@ -2924,7 +3176,7 @@ digit beyond the first.
     static const int convwidth_base[37] = {0, 0, 0, 9, 0, 6, 5, 5, 0,
         4, 4, 4, 4, 4, 3, 3, 0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
         3, 3, 0, 2, 2, 2, 2};
-    static const twodigits convmultmax_base[37] = {0, 0, 0, 19683, 0,
+    static const ucompact convmultmax_base[37] = {0, 0, 0, 19683, 0,
         15625, 7776, 16807, 0, 6561, 10000, 14641, 20736, 28561, 2744,
         3375, 0, 4913, 5832, 6859, 8000, 9261, 10648, 12167, 13824,
         15625, 17576, 19683, 21952, 24389, 27000, 29791, 0, 1089,
@@ -2946,13 +3198,42 @@ digit beyond the first.
     static const int convwidth_base[37] = {0, 0, 0, 18, 0, 12, 11, 10,
         0, 9, 9, 8, 8, 8, 7, 7, 0, 7, 7, 7, 6, 6, 6, 6, 6, 6, 6, 6, 6,
         6, 6, 6, 0, 5, 5, 5, 5};
-    static const twodigits convmultmax_base[37] = {0, 0, 0, 387420489,
+    static const ucompact convmultmax_base[37] = {0, 0, 0, 387420489,
         0, 244140625, 362797056, 282475249, 0, 387420489, 1000000000,
         214358881, 429981696, 815730721, 105413504, 170859375, 0,
         410338673, 612220032, 893871739, 64000000, 85766121,
         113379904, 148035889, 191102976, 244140625, 308915776,
         387420489, 481890304, 594823321, 729000000, 887503681, 0,
         39135393, 45435424, 52521875, 60466176};
+#elif PYLONG_BITS_IN_DIGIT == 60
+    static const double log_base_BASE[37] = {0.0, 0.0, 0.0,
+        0.02641604167868594, 0.0, 0.03869880158145604,
+        0.043082708345352605, 0.046789248700960066, 0.0,
+        0.05283208335737188, 0.05536546824812271, 0.05765719364395496,
+        0.059749375012019275, 0.06167399530235154,
+        0.06345591536762674, 0.06511484326014198, 0.0,
+        0.06812438068750566, 0.06949875002403853, 0.07079879189072642,
+        0.07203213491478937, 0.07320529037964602, 0.07432386031062163,
+        0.07539269926761688, 0.07641604167868594, 0.07739760316291208,
+        0.0783406619690182, 0.07924812503605781, 0.0801225820342934,
+        0.08096634991879287, 0.08178150992680865, 0.08256993850644792,
+        0.0, 0.0840732353226409, 0.08479104735417232,
+        0.08548805028241611, 0.08616541669070521};
+    static const int convwidth_base[37] = {0, 0, 0, 37, 0, 25, 23, 21,
+        0, 18, 18, 17, 16, 16, 15, 15, 0, 14, 14, 14, 13, 13, 13, 13,
+        13, 12, 12, 12, 12, 12, 12, 12, 0, 11, 11, 11, 11};
+    static const ucompact convmultmax_base[37] = {0, 0, 0,
+        450283905890997363, 0, 298023223876953125, 789730223053602816,
+        558545864083284007, 0, 150094635296999121,
+        1000000000000000000, 505447028499293771, 184884258895036416,
+        665416609183179841, 155568095557812224, 437893890380859375, 0,
+        168377826559400929, 374813367582081024, 799006685782884121,
+        81920000000000000, 154472377739119461, 282810057883082752,
+        504036361936467383, 876488338465357824, 59604644775390625,
+        95428956661682176, 150094635296999121, 232218265089212416,
+        353814783205469041, 531441000000000000, 787662783788549761, 0,
+        50542106513726817, 70188843638032384, 96549157373046875,
+        131621703842267136};
 #else
     #error "invalid PYLONG_BITS_IN_DIGIT value"
 #endif
@@ -2960,11 +3241,11 @@ digit beyond the first.
 static int
 long_from_non_binary_base(const char *start, const char *end, Py_ssize_t digits, int base, PyLongObject **res)
 {
-    twodigits c;           /* current input character */
+    ucompact c;            /* current input character */
     Py_ssize_t size_z;
     int i;
     int convwidth;
-    twodigits convmultmax, convmult;
+    ucompact convmultmax, convmult;
     digit *pz, *pzstop;
     PyLongObject *z;
     const char *p;
@@ -3016,7 +3297,7 @@ long_from_non_binary_base(const char *start, const char *end, Py_ssize_t digits,
                 continue;
             }
             i++;
-            c = (twodigits)(c *  base +
+            c = (ucompact)(c *  base +
                             (int)_PyLong_DigitValue[Py_CHARMASK(*p)]);
             assert(c < PyLong_BASE);
         }
@@ -3036,9 +3317,9 @@ long_from_non_binary_base(const char *start, const char *end, Py_ssize_t digits,
         pz = z->long_value.ob_digit;
         pzstop = pz + _PyLong_DigitCount(z);
         for (; pz < pzstop; ++pz) {
-            c += (twodigits)*pz * convmult;
-            *pz = (digit)(c & PyLong_MASK);
-            c >>= PyLong_SHIFT;
+            twodigits t = (twodigits)*pz * convmult + c;
+            *pz = (digit)(t & PyLong_MASK);
+            c = (ucompact)(t >> PyLong_SHIFT);
         }
         /* carry off the current end? */
         if (c) {
@@ -3459,7 +3740,6 @@ x_divrem(PyLongObject *v1, PyLongObject *w1, PyLongObject **prem)
     Py_ssize_t i, k, size_v, size_w;
     int d;
     digit wm1, wm2, carry, q, r, vtop, *v0, *vk, *w0, *ak;
-    twodigits vv;
     stwodigits z, zhi;
 
     /* We follow Knuth [The Art of Computer Programming, Vol. 2 (3rd
@@ -3511,6 +3791,10 @@ x_divrem(PyLongObject *v1, PyLongObject *w1, PyLongObject **prem)
     w0 = w->long_value.ob_digit;
     wm1 = w0[size_w-1];
     wm2 = w0[size_w-2];
+#if PYLONG_BITS_IN_DIGIT == 60
+    /* Computing the reciprocal costs a division, and is never zero. */
+    const digit inv = k > 1 ? divrem_reciprocal(wm1) : 0;
+#endif
     for (vk = v0+k, ak = a->long_value.ob_digit + k; vk-- > v0;) {
         /* inner loop: divide vk[0:size_w+1] by w0[0:size_w], giving
            single-digit quotient q, remainder in vk[0:size_w]. */
@@ -3526,7 +3810,21 @@ x_divrem(PyLongObject *v1, PyLongObject *w1, PyLongObject **prem)
         /* estimate quotient digit q; may overestimate by 1 (rare) */
         vtop = vk[size_w];
         assert(vtop <= wm1);
-        vv = ((twodigits)vtop << PyLong_SHIFT) | vk[size_w-1];
+#if PYLONG_BITS_IN_DIGIT == 60
+        if (vtop == wm1) {
+            /* The quotient does not fit in a digit: start from the largest
+               digit instead. */
+            q = PyLong_MASK;
+            r = vk[size_w-1] + wm1;
+        }
+        else if (inv) {
+            q = divrem_2by1_preinv(vtop, vk[size_w-1], wm1, inv, &r);
+        }
+        else {
+            q = divrem_2by1(vtop, vk[size_w-1], wm1, &r);
+        }
+#else
+        twodigits vv = ((twodigits)vtop << PyLong_SHIFT) | vk[size_w-1];
         /* The code used to compute the remainder via
          *     r = (digit)(vv - (twodigits)wm1 * q);
          * and compilers generally generated code to do the * and -.
@@ -3536,6 +3834,7 @@ x_divrem(PyLongObject *v1, PyLongObject *w1, PyLongObject **prem)
          */
         q = (digit)(vv / wm1);
         r = (digit)(vv % wm1);
+#endif
         while ((twodigits)wm2 * q > (((twodigits)r << PyLong_SHIFT)
                                      | vk[size_w-2])) {
             --q;
@@ -3978,7 +4277,7 @@ static PyLongObject *
 long_add(PyLongObject *a, PyLongObject *b)
 {
     if (_PyLong_BothAreCompact(a, b)) {
-        stwodigits z = medium_value(a) + medium_value(b);
+        scompact z = medium_value(a) + medium_value(b);
         return _PyLong_FromSTwoDigits(z);
     }
 
@@ -4011,7 +4310,7 @@ _PyStackRef
 _PyCompactLong_Add(PyLongObject *a, PyLongObject *b)
 {
     assert(_PyLong_BothAreCompact(a, b));
-    stwodigits v = medium_value(a) + medium_value(b);
+    scompact v = medium_value(a) + medium_value(b);
     return medium_from_stwodigits(v);
 }
 
@@ -4056,7 +4355,7 @@ _PyStackRef
 _PyCompactLong_Subtract(PyLongObject *a, PyLongObject *b)
 {
     assert(_PyLong_BothAreCompact(a, b));
-    stwodigits v = medium_value(a) - medium_value(b);
+    scompact v = medium_value(a) - medium_value(b);
     return medium_from_stwodigits(v);
 }
 
@@ -4488,13 +4787,30 @@ k_lopsided_mul(PyLongObject *a, PyLongObject *b)
 }
 
 
+/* Multiply two compact ints.  Return 0 if the product does not fit in *res,
+   which can only happen with 60-bit digits. */
+static inline int
+compact_mul(PyLongObject *a, PyLongObject *b, scompact *res)
+{
+#if PYLONG_BITS_IN_DIGIT == 60
+    return !__builtin_mul_overflow(medium_value(a), medium_value(b), res);
+#else
+    *res = medium_value(a) * medium_value(b);
+    return 1;
+#endif
+}
+
 static PyLongObject*
 long_mul(PyLongObject *a, PyLongObject *b)
 {
     /* fast path for single-digit multiplication */
     if (_PyLong_BothAreCompact(a, b)) {
-        stwodigits v = medium_value(a) * medium_value(b);
-        return _PyLong_FromSTwoDigits(v);
+        scompact v;
+        if (compact_mul(a, b, &v)) {
+            return _PyLong_FromSTwoDigits(v);
+        }
+        return (PyLongObject *)_PyLong_FromLarge(
+            (stwodigits)medium_value(a) * medium_value(b));
     }
 
     PyLongObject *z = k_mul(a, b);
@@ -4511,7 +4827,10 @@ _PyStackRef
 _PyCompactLong_Multiply(PyLongObject *a, PyLongObject *b)
 {
     assert(_PyLong_BothAreCompact(a, b));
-    stwodigits v = medium_value(a) * medium_value(b);
+    scompact v;
+    if (!compact_mul(a, b, &v)) {
+        return PyStackRef_NULL;
+    }
     return medium_from_stwodigits(v);
 }
 
@@ -4660,7 +4979,7 @@ l_divmod(PyLongObject *v, PyLongObject *w,
 #if WITH_PYLONG_MODULE
     Py_ssize_t size_v = _PyLong_DigitCount(v); /* digits in numerator */
     Py_ssize_t size_w = _PyLong_DigitCount(w); /* digits in denominator */
-    if (size_w > 300 && (size_v - size_w) > 150) {
+    if (size_w > 9000 / PyLong_SHIFT && (size_v - size_w) > 4500 / PyLong_SHIFT) {
         /* Switch to _pylong.int_divmod().  If the quotient is small then
           "schoolbook" division is linear-time so don't use in that case.
           These limits are empirically determined and should be slightly
@@ -4719,7 +5038,7 @@ l_mod(PyLongObject *v, PyLongObject *w, PyLongObject **pmod)
 #if WITH_PYLONG_MODULE
     Py_ssize_t size_v = _PyLong_DigitCount(v); /* digits in numerator */
     Py_ssize_t size_w = _PyLong_DigitCount(w); /* digits in denominator */
-    if (size_w > 300 && (size_v - size_w) > 150) {
+    if (size_w > 9000 / PyLong_SHIFT && (size_v - size_w) > 4500 / PyLong_SHIFT) {
         /* Switch to _pylong.int_divmod(). See comments in l_divmod(). */
         return pylong_int_divmod(v, w, NULL, pmod);
     }
@@ -5472,7 +5791,6 @@ long_rshift1(PyLongObject *a, Py_ssize_t wordshift, digit remshift)
 {
     PyLongObject *z = NULL;
     Py_ssize_t newsize, hishift, size_a;
-    twodigits accum;
     int a_negative;
 
     /* Total number of bits shifted must be nonnegative. */
@@ -5481,7 +5799,7 @@ long_rshift1(PyLongObject *a, Py_ssize_t wordshift, digit remshift)
 
     /* Fast path for small a. */
     if (_PyLong_IsCompact(a)) {
-        stwodigits m, x;
+        scompact m, x;
         digit shift;
         m = medium_value(a);
         shift = wordshift == 0 ? remshift : PyLong_SHIFT;
@@ -5518,7 +5836,7 @@ long_rshift1(PyLongObject *a, Py_ssize_t wordshift, digit remshift)
     }
     hishift = PyLong_SHIFT - remshift;
 
-    accum = a->long_value.ob_digit[wordshift];
+    ucompact accum = a->long_value.ob_digit[wordshift];
     if (a_negative) {
         /*
             For a positive integer a and nonnegative shift, we have:
@@ -5540,12 +5858,23 @@ long_rshift1(PyLongObject *a, Py_ssize_t wordshift, digit remshift)
         accum += (PyLong_MASK >> hishift) + (digit)(sticky != 0);
     }
 
+#if PYLONG_BITS_IN_DIGIT == 60
+    /* Same as below, but without a 128-bit accum. */
+    for (Py_ssize_t i = 0, j = wordshift + 1; j < size_a; i++, j++) {
+        digit next = a->long_value.ob_digit[j] + (accum >> PyLong_SHIFT);
+        z->long_value.ob_digit[i] = (accum & PyLong_MASK) >> remshift
+                                    | ((next << hishift) & PyLong_MASK);
+        accum = next;
+    }
+    accum >>= remshift;
+#else
     accum >>= remshift;
     for (Py_ssize_t i = 0, j = wordshift + 1; j < size_a; i++, j++) {
         accum += (twodigits)a->long_value.ob_digit[j] << hishift;
         z->long_value.ob_digit[i] = (digit)(accum & PyLong_MASK);
         accum >>= PyLong_SHIFT;
     }
+#endif
     assert(accum <= PyLong_MASK);
     z->long_value.ob_digit[newsize - 1] = (digit)accum;
 
@@ -5613,13 +5942,20 @@ static PyObject *
 long_lshift1(PyLongObject *a, Py_ssize_t wordshift, digit remshift)
 {
     PyLongObject *z = NULL;
-    Py_ssize_t oldsize, newsize, i, j;
-    twodigits accum;
+    Py_ssize_t oldsize, newsize, i;
+    ucompact accum;
 
     if (wordshift == 0 && _PyLong_IsCompact(a)) {
-        stwodigits m = medium_value(a);
+        scompact m = medium_value(a);
+#if PYLONG_BITS_IN_DIGIT == 60
+        if (a->long_value.ob_digit[0] >> (PyLong_SHIFT - remshift)) {
+            /* The result needs two digits. */
+            stwodigits x = m;
+            return _PyLong_FromLarge(x < 0 ? -(-x << remshift) : x << remshift);
+        }
+#endif
         // bypass undefined shift operator behavior
-        stwodigits x = m < 0 ? -(-m << remshift) : m << remshift;
+        scompact x = m < 0 ? -(-m << remshift) : m << remshift;
         return (PyObject*)_PyLong_FromSTwoDigits(x);
     }
 
@@ -5637,11 +5973,16 @@ long_lshift1(PyLongObject *a, Py_ssize_t wordshift, digit remshift)
     for (i = 0; i < wordshift; i++)
         z->long_value.ob_digit[i] = 0;
     accum = 0;
-    for (j = 0; j < oldsize; i++, j++) {
+#if PYLONG_BITS_IN_DIGIT == 60
+    accum = v_lshift(z->long_value.ob_digit + i, a->long_value.ob_digit,
+                     oldsize, (int)remshift);
+#else
+    for (Py_ssize_t j = 0; j < oldsize; i++, j++) {
         accum |= (twodigits)a->long_value.ob_digit[j] << remshift;
         z->long_value.ob_digit[i] = (digit)(accum & PyLong_MASK);
         accum >>= PyLong_SHIFT;
     }
+#endif
     if (remshift)
         z->long_value.ob_digit[newsize-1] = (digit)accum;
     else
@@ -5905,6 +6246,42 @@ long_long(PyObject *v)
     }
 }
 
+#if PYLONG_BITS_IN_DIGIT == 60
+/* Absolute value of an int with at most two digits. */
+static inline twodigits
+twodigits_abs(PyLongObject *v)
+{
+    Py_ssize_t size = _PyLong_DigitCount(v);
+    assert(size <= 2);
+    twodigits x = size > 0 ? v->long_value.ob_digit[0] : 0;
+    if (size == 2) {
+        x |= (twodigits)v->long_value.ob_digit[1] << PyLong_SHIFT;
+    }
+    return x;
+}
+#endif
+
+static inline stwodigits
+lehmer_quotient(stwodigits n, stwodigits d)
+{
+#if PYLONG_BITS_IN_DIGIT == 60
+    /* Avoid 128-bit divisions: most quotients are small. */
+    assert(n >= 0 && d > 0);
+    if (((twodigits)(n | d) >> 64) == 0) {
+        return (uint64_t)n / (uint64_t)d;
+    }
+    for (int q = 0; q < 4; q++) {
+        if (n < d) {
+            return q;
+        }
+        n -= d;
+    }
+    return 4 + (twodigits)n / (twodigits)d;
+#else
+    return n / d;
+#endif
+}
+
 PyObject *
 _PyLong_GCD(PyObject *aarg, PyObject *barg)
 {
@@ -5974,7 +6351,7 @@ _PyLong_GCD(PyObject *aarg, PyObject *barg)
         for (k=0;; k++) {
             if (y-C == 0)
                 break;
-            q = (x+(A-1))/(y-C);
+            q = lehmer_quotient(x+(A-1), y-C);
             s = B+q*D;
             t = x-q*y;
             if (s > t)
@@ -6074,6 +6451,33 @@ _PyLong_GCD(PyObject *aarg, PyObject *barg)
 simple:
     assert(Py_REFCNT(a) > 0);
     assert(Py_REFCNT(b) > 0);
+#if PYLONG_BITS_IN_DIGIT == 60
+    /* a and b have at most two digits, which don't fit in a long. */
+    twodigits ux = twodigits_abs(a);
+    twodigits uy = twodigits_abs(b);
+    Py_DECREF(a);
+    Py_DECREF(b);
+    while (uy >> 64) {
+        twodigits ut = uy;
+        uy = ux % uy;
+        ux = ut;
+    }
+    if (uy != 0) {
+        uint64_t y64 = (uint64_t)uy;
+        uint64_t x64 = ux >> 64 ? (uint64_t)(ux % y64) : (uint64_t)ux % y64;
+        /* gcd(ux, uy) == gcd(y64, x64), and x64 < y64 */
+        while (x64 != 0) {
+            uint64_t t64 = x64;
+            x64 = y64 % x64;
+            y64 = t64;
+        }
+        return PyLong_FromUnsignedLongLong(y64);
+    }
+    if (ux >> 64) {
+        return _PyLong_FromLarge((stwodigits)ux);
+    }
+    return PyLong_FromUnsignedLongLong((uint64_t)ux);
+#else
 /* Issue #24999: use two shifts instead of ">> 2*PyLong_SHIFT" to avoid
    undefined behaviour when LONG_MAX type is smaller than 60 bits */
 #if LONG_MAX >> PyLong_SHIFT >> PyLong_SHIFT
@@ -6104,6 +6508,7 @@ simple:
 #else
 # error "_PyLong_GCD"
 #endif
+#endif /* PYLONG_BITS_IN_DIGIT == 60 */
 
 error:
     Py_DECREF(a);
@@ -6468,10 +6873,14 @@ int_bit_length_impl(PyObject *self)
 static int
 popcount_digit(digit d)
 {
+#if PYLONG_BITS_IN_DIGIT == 60
+    return __builtin_popcountll(d);
+#else
     // digit can be larger than uint32_t, but only PyLong_SHIFT bits
     // of it will be ever used.
     static_assert(PyLong_SHIFT <= 32, "digit is larger than uint32_t");
     return _Py_popcount32((uint32_t)d);
+#endif
 }
 
 /*[clinic input]
@@ -6951,12 +7360,21 @@ PyUnstable_Long_CompactValue(const PyLongObject* op) {
 
 PyObject* PyLong_FromInt32(int32_t value)
 {
+#if PYLONG_BITS_IN_DIGIT == 60
+    /* The macro needs a type at least as large as a digit. */
+    return PyLong_FromInt64(value);
+#else
     PYLONG_FROM_INT(uint32_t, int32_t, value);
+#endif
 }
 
 PyObject* PyLong_FromUInt32(uint32_t value)
 {
+#if PYLONG_BITS_IN_DIGIT == 60
+    return PyLong_FromUInt64(value);
+#else
     PYLONG_FROM_UINT(uint32_t, value);
+#endif
 }
 
 PyObject* PyLong_FromInt64(int64_t value)

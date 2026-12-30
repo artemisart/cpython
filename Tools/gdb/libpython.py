@@ -929,6 +929,7 @@ class PyLongObjectPtr(PyObjectPtr):
             The third lowest bit of lv_tag is set to 1 for the small ints and 0 otherwise.
 
         where SHIFT can be either:
+            #define PyLong_SHIFT        60
             #define PyLong_SHIFT        30
             #define PyLong_SHIFT        15
         '''
@@ -940,10 +941,7 @@ class PyLongObjectPtr(PyObjectPtr):
 
         ob_digit = long_value['ob_digit']
 
-        if gdb.lookup_type('digit').sizeof == 2:
-            SHIFT = 15
-        else:
-            SHIFT = 30
+        SHIFT = {2: 15, 4: 30, 8: 60}[gdb.lookup_type('digit').sizeof]
 
         digits = [int(ob_digit[i]) * 2**(SHIFT*i)
                   for i in safe_range(size)]

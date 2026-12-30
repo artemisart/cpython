@@ -2567,16 +2567,42 @@ dec_from_long(decimal_state *state, PyTypeObject *type, PyObject *v,
     if (export_long.digits) {
         const PyLongLayout *layout = PyLong_GetNativeLayout();
 
-        assert(layout->bits_per_digit < 32);
+        assert(layout->bits_per_digit < 32 || layout->bits_per_digit == 60);
         assert(layout->digits_order == -1);
         assert(layout->digit_endianness == (PY_LITTLE_ENDIAN ? -1 : 1));
-        assert(layout->digit_size == 2 || layout->digit_size == 4);
+        assert(layout->digit_size == 2 || layout->digit_size == 4
+               || layout->digit_size == 8);
 
-        uint32_t base = (uint32_t)1 << layout->bits_per_digit;
+        uint32_t base = (uint32_t)1 << Py_MIN(layout->bits_per_digit, 30);
         uint8_t sign = export_long.negative ? MPD_NEG : MPD_POS;
         Py_ssize_t len = export_long.ndigits;
 
-        if (layout->digit_size == 4) {
+        if (layout->digit_size == 8) {
+            /* libmpdec can't import 60-bit digits: split them in two. */
+            const uint64_t *digits = export_long.digits;
+            uint32_t stack_halves[32];
+            uint32_t *halves = stack_halves;
+            if (len > (Py_ssize_t)Py_ARRAY_LENGTH(stack_halves) / 2) {
+                halves = PyMem_New(uint32_t, 2 * len);
+                if (halves == NULL) {
+                    PyLong_FreeExport(&export_long);
+                    Py_DECREF(dec);
+                    return PyErr_NoMemory();
+                }
+            }
+            for (Py_ssize_t i = 0; i < len; i++) {
+                halves[2*i] = (uint32_t)digits[i] & (base - 1);
+                halves[2*i + 1] = (uint32_t)(digits[i] >> 30);
+            }
+            /* The most significant half must not be zero. */
+            size_t nhalves = 2 * (size_t)len - (halves[2*len - 1] == 0);
+            mpd_qimport_u32(MPD(dec), halves, nhalves, sign,
+                            base, ctx, status);
+            if (halves != stack_halves) {
+                PyMem_Free(halves);
+            }
+        }
+        else if (layout->digit_size == 4) {
             mpd_qimport_u32(MPD(dec), export_long.digits, len, sign,
                             base, ctx, status);
         }
@@ -3998,12 +4024,14 @@ dec_as_long(PyObject *dec, PyObject *context, int round)
 
     const PyLongLayout *layout = PyLong_GetNativeLayout();
 
-    assert(layout->bits_per_digit < 32);
+    assert(layout->bits_per_digit < 32 || layout->bits_per_digit == 60);
     assert(layout->digits_order == -1);
     assert(layout->digit_endianness == (PY_LITTLE_ENDIAN ? -1 : 1));
-    assert(layout->digit_size == 2 || layout->digit_size == 4);
+    assert(layout->digit_size == 2 || layout->digit_size == 4
+           || layout->digit_size == 8);
 
-    uint32_t base = (uint32_t)1 << layout->bits_per_digit;
+    /* 60-bit digits are exported as two 30-bit halves. */
+    uint32_t base = (uint32_t)1 << Py_MIN(layout->bits_per_digit, 30);
     /* We use a temporary buffer for digits for now, as for nonzero rdata
        mpd_qexport_u32/u16() require either space "allocated by one of
        libmpdec’s allocation functions" or "rlen MUST be correct" (to avoid
@@ -4013,7 +4041,7 @@ dec_as_long(PyObject *dec, PyObject *context, int round)
     size_t n;
 
     status = 0;
-    if (layout->digit_size == 4) {
+    if (layout->digit_size >= 4) {
         n = mpd_qexport_u32((uint32_t **)&tmp_digits, 0, base, x, &status);
     }
     else {
@@ -4028,14 +4056,25 @@ dec_as_long(PyObject *dec, PyObject *context, int round)
     }
 
     void *digits;
-    PyLongWriter *writer = PyLongWriter_Create(mpd_isnegative(x), n, &digits);
+    size_t ndigits = layout->digit_size == 8 ? (n + 1) / 2 : n;
+    PyLongWriter *writer = PyLongWriter_Create(mpd_isnegative(x), ndigits,
+                                               &digits);
 
     mpd_del(x);
     if (writer == NULL) {
         mpd_free(tmp_digits);
         return NULL;
     }
-    memcpy(digits, tmp_digits, layout->digit_size*n);
+    if (layout->digit_size == 8) {
+        const uint32_t *halves = tmp_digits;
+        for (size_t i = 0; i < ndigits; i++) {
+            uint64_t high = 2*i + 1 < n ? halves[2*i + 1] : 0;
+            ((uint64_t *)digits)[i] = high << 30 | halves[2*i];
+        }
+    }
+    else {
+        memcpy(digits, tmp_digits, layout->digit_size*n);
+    }
     mpd_free(tmp_digits);
     return PyLongWriter_Finish(writer);
 }

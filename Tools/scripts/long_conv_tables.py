@@ -49,7 +49,7 @@ def conv_tables(long_bits):
                 'static const int convwidth_base[37]', convwidth_base
             ),
             format_array(
-                'static const twodigits convmultmax_base[37]',
+                'static const ucompact convmultmax_base[37]',
                 convmultmax_base,
             ),
         ]
@@ -64,6 +64,8 @@ def main():
 {conv_tables(15)}
 #elif PYLONG_BITS_IN_DIGIT == 30
 {conv_tables(30)}
+#elif PYLONG_BITS_IN_DIGIT == 60
+{conv_tables(60)}
 #else
     #error "invalid PYLONG_BITS_IN_DIGIT value"
 #endif

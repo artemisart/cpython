@@ -665,9 +665,9 @@ gen_try_set_executing(PyGenObject *gen)
             (PyLongObject *)PyStackRef_AsPyObjectBorrow(left));          \
         Py_ssize_t right_val = _PyLong_CompactValue(                     \
             (PyLongObject *)PyStackRef_AsPyObjectBorrow(right));         \
-        Py_ssize_t result = left_val OP right_val;                       \
+        stwodigits result = (stwodigits)left_val OP right_val;           \
         if (!_PY_IS_SMALL_INT(result)                                    \
-            && ((twodigits)((stwodigits)result) + PyLong_MASK            \
+            && ((twodigits)result + PyLong_MASK                          \
                 < (twodigits)PyLong_MASK + PyLong_BASE))                 \
         {                                                                \
             _PyLong_SetSignAndDigitCount(                                \

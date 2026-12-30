@@ -8,11 +8,13 @@ extern "C" {
 
 /* This is published for the benefit of "friends" marshal.c and _decimal.c. */
 
-/* Parameters of the integer representation.  There are two different
-   sets of parameters: one set for 30-bit digits, stored in an unsigned 32-bit
+/* Parameters of the integer representation.  There are three different
+   sets of parameters: one set for 60-bit digits, stored in an unsigned 64-bit
+   integer type, one set for 30-bit digits, stored in an unsigned 32-bit
    integer type, and one set for 15-bit digits with each digit stored in an
    unsigned short.  The value of PYLONG_BITS_IN_DIGIT, defined either at
    configure time or in pyport.h, is used to decide which digit size to use.
+   60-bit digits need a compiler with a 128-bit integer type.
 
    Type 'digit' should be able to hold 2*PyLong_BASE-1, and type 'twodigits'
    should be an unsigned integer type able to hold all integers up to
@@ -36,10 +38,21 @@ extern "C" {
      digit; with the current values this forces PyLong_SHIFT >= 9
 
   The values 15 and 30 should fit all of the above requirements, on any
-  platform.
+  platform.  The value 60 needs 64-bit longs, and 64-bit hashes.
 */
 
-#if PYLONG_BITS_IN_DIGIT == 30
+#if PYLONG_BITS_IN_DIGIT == 60
+#if !defined(__SIZEOF_INT128__) || SIZEOF_LONG < 8 || SIZEOF_SIZE_T < 8
+#error "60-bit digits need a 128-bit integer type, and 64-bit long and size_t"
+#endif
+typedef uint64_t digit;
+typedef int64_t sdigit; /* signed variant of digit */
+__extension__ typedef unsigned __int128 twodigits;
+__extension__ typedef __int128 stwodigits; /* signed variant of twodigits */
+#define PyLong_SHIFT    60
+#define _PyLong_DECIMAL_SHIFT   18 /* max(e such that 10**e fits in a digit) */
+#define _PyLong_DECIMAL_BASE    ((digit)1000000000000000000) /* 10 ** DECIMAL_SHIFT */
+#elif PYLONG_BITS_IN_DIGIT == 30
 typedef uint32_t digit;
 typedef int32_t sdigit; /* signed variant of digit */
 typedef uint64_t twodigits;
@@ -56,14 +69,14 @@ typedef long stwodigits; /* signed variant of twodigits */
 #define _PyLong_DECIMAL_SHIFT   4 /* max(e such that 10**e fits in a digit) */
 #define _PyLong_DECIMAL_BASE    ((digit)10000) /* 10 ** DECIMAL_SHIFT */
 #else
-#error "PYLONG_BITS_IN_DIGIT should be 15 or 30"
+#error "PYLONG_BITS_IN_DIGIT should be 15, 30 or 60"
 #endif
 #define PyLong_BASE     ((digit)1 << PyLong_SHIFT)
 #define PyLong_MASK     ((digit)(PyLong_BASE - 1))
 
 /* Long integer representation.
 
-   Long integers are made up of a number of 30- or 15-bit digits, depending on
+   Long integers are made up of a number of 60-, 30- or 15-bit digits, depending on
    the platform. The number of digits (ndigits) is stored in the high bits of
    the lv_tag field (lvtag >> _PyLong_NON_SIZE_BITS).
 
