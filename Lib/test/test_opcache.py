@@ -1668,6 +1668,253 @@ class TestSpecializer(TestBase):
 
     @cpython_only
     @requires_specialization
+    def test_binary_op_extend_float_true_div(self):
+        def true_div(a, b):
+            return a / b
+
+        def inplace_true_div(a, b):
+            a /= b
+            return a
+
+        def assert_same_float(got, expected):
+            self.assertIs(type(got), float)
+            if expected != expected:
+                self.assertNotEqual(got, got)
+            else:
+                # hex() distinguishes -0.0 from 0.0 and inf from finite.
+                self.assertEqual(got.hex(), expected.hex())
+
+        threshold = _testinternalcapi.SPECIALIZATION_THRESHOLD
+        cooldown = _testinternalcapi.SPECIALIZATION_COOLDOWN
+        for _ in range(threshold):
+            self.assertEqual(true_div(6.0, 3.0), 2.0)
+            self.assertEqual(inplace_true_div(6.0, 3.0), 2.0)
+        self.assert_specialized(true_div, "BINARY_OP_EXTEND")
+        self.assert_no_opcode(true_div, "BINARY_OP")
+        self.assert_specialized(inplace_true_div, "BINARY_OP_EXTEND")
+        self.assert_no_opcode(inplace_true_div, "BINARY_OP")
+
+        nonzero = [
+            5e-324, 1e-308, -1e-308, 0.5, 1.0, -1.0, 2.5, -3.75,
+            1e308, -1e308, float('inf'), float('-inf'),
+        ]
+        for a in nonzero + [0.0, -0.0]:
+            for b in nonzero:
+                with self.subTest(a=a, b=b):
+                    expected = float.__truediv__(a, b)
+                    assert_same_float(true_div(a, b), expected)
+                    assert_same_float(inplace_true_div(a, b), expected)
+        self.assert_specialized(true_div, "BINARY_OP_EXTEND")
+        self.assert_no_opcode(true_div, "BINARY_OP")
+        self.assert_specialized(inplace_true_div, "BINARY_OP_EXTEND")
+        self.assert_no_opcode(inplace_true_div, "BINARY_OP")
+
+        # Zero divisors and NaN operands must take the generic path and
+        # deoptimize the instruction.
+        def div_by(b):
+            return 1.0 / b
+
+        def inplace_div_by(b):
+            a = 1.0
+            a /= b
+            return a
+
+        def nan_lhs(a):
+            return a / 2.0
+
+        for _ in range(threshold):
+            self.assertEqual(div_by(2.0), 0.5)
+            self.assertEqual(inplace_div_by(2.0), 0.5)
+            self.assertEqual(nan_lhs(2.0), 1.0)
+        for func in div_by, inplace_div_by, nan_lhs:
+            self.assert_specialized(func, "BINARY_OP_EXTEND")
+
+        nan = float('nan')
+        for _ in range(cooldown):
+            for func in div_by, inplace_div_by:
+                self.assertRaises(ZeroDivisionError, func, 0.0)
+                self.assertRaises(ZeroDivisionError, func, -0.0)
+            got = nan_lhs(nan)
+            self.assertNotEqual(got, got)
+        for func in div_by, inplace_div_by, nan_lhs:
+            self.assert_no_opcode(func, "BINARY_OP_EXTEND")
+
+        class MyFloat(float):
+            pass
+
+        def div_sub(a, b):
+            return a / b
+
+        x = MyFloat(6.0)
+        for _ in range(threshold):
+            self.assertEqual(div_sub(6.0, 3.0), 2.0)
+        self.assert_specialized(div_sub, "BINARY_OP_EXTEND")
+        for _ in range(cooldown):
+            self.assertEqual(div_sub(x, 3.0), 2.0)
+            self.assertEqual(div_sub(6.0, x), 1.0)
+        self.assert_no_opcode(div_sub, "BINARY_OP_EXTEND")
+
+    @cpython_only
+    @requires_specialization
+    def test_binary_op_extend_int_floor_div_mod(self):
+        def floor_div(a, b):
+            return a // b
+
+        def inplace_floor_div(a, b):
+            a //= b
+            return a
+
+        def modulo(a, b):
+            return a % b
+
+        def inplace_modulo(a, b):
+            a %= b
+            return a
+
+        threshold = _testinternalcapi.SPECIALIZATION_THRESHOLD
+        cooldown = _testinternalcapi.SPECIALIZATION_COOLDOWN
+        funcs = (floor_div, inplace_floor_div, modulo, inplace_modulo)
+        for _ in range(threshold):
+            self.assertEqual(floor_div(7, 2), 3)
+            self.assertEqual(inplace_floor_div(7, 2), 3)
+            self.assertEqual(modulo(7, 2), 1)
+            self.assertEqual(inplace_modulo(7, 2), 1)
+        for func in funcs:
+            self.assert_specialized(func, "BINARY_OP_EXTEND")
+            self.assert_no_opcode(func, "BINARY_OP")
+
+        # Every compact pair with a nonzero right operand goes through the
+        # specialized action, including sign combinations where C's truncating
+        # / and % differ from Python's floor division and modulo.
+        bits = sys.int_info.bits_per_digit
+        limit = (1 << bits) - 1
+        values = [0, 1, -1, 2, -2, 3, -3, 7, -7, 300, -300,
+                  limit - 1, -(limit - 1), limit, -limit]
+        for a in values:
+            for b in values:
+                if b == 0:
+                    continue
+                with self.subTest(a=a, b=b):
+                    q = floor_div(a, b)
+                    r = modulo(a, b)
+                    self.assertIs(type(q), int)
+                    self.assertIs(type(r), int)
+                    self.assertEqual(q, int.__floordiv__(a, b))
+                    self.assertEqual(r, int.__mod__(a, b))
+                    self.assertEqual((q, r), divmod(a, b))
+                    self.assertEqual(q * b + r, a)
+                    self.assertEqual(inplace_floor_div(a, b), q)
+                    self.assertEqual(inplace_modulo(a, b), r)
+        for func in funcs:
+            self.assert_specialized(func, "BINARY_OP_EXTEND")
+            self.assert_no_opcode(func, "BINARY_OP")
+
+        # Zero divisors must keep raising ZeroDivisionError.
+        def div_by(b):
+            return 100 // b
+
+        def inplace_div_by(b):
+            a = 100
+            a //= b
+            return a
+
+        def mod_by(b):
+            return 100 % b
+
+        def inplace_mod_by(b):
+            a = 100
+            a %= b
+            return a
+
+        zero_funcs = (div_by, inplace_div_by, mod_by, inplace_mod_by)
+        for _ in range(threshold):
+            self.assertEqual(div_by(7), 14)
+            self.assertEqual(inplace_div_by(7), 14)
+            self.assertEqual(mod_by(7), 2)
+            self.assertEqual(inplace_mod_by(7), 2)
+        for func in zero_funcs:
+            self.assert_specialized(func, "BINARY_OP_EXTEND")
+        for _ in range(cooldown):
+            for func in zero_funcs:
+                self.assertRaises(ZeroDivisionError, func, 0)
+        for func in zero_funcs:
+            self.assert_no_opcode(func, "BINARY_OP_EXTEND")
+
+        # Non-compact operands must take the generic path and deoptimize.
+        big = 1 << bits
+
+        def div_big_rhs(b):
+            return 100 // b
+
+        def mod_big_rhs(b):
+            return 100 % b
+
+        def div_big_lhs(a):
+            return a // 7
+
+        def mod_big_lhs(a):
+            return a % 7
+
+        big_funcs = (div_big_rhs, mod_big_rhs, div_big_lhs, mod_big_lhs)
+        for _ in range(threshold):
+            self.assertEqual(div_big_rhs(7), 14)
+            self.assertEqual(mod_big_rhs(7), 2)
+            self.assertEqual(div_big_lhs(100), 14)
+            self.assertEqual(mod_big_lhs(100), 2)
+        for func in big_funcs:
+            self.assert_specialized(func, "BINARY_OP_EXTEND")
+        for _ in range(cooldown):
+            self.assertEqual(div_big_rhs(big), 100 // big)
+            self.assertEqual(mod_big_rhs(big), 100 % big)
+            self.assertEqual(div_big_rhs(-big), 100 // (-big))
+            self.assertEqual(mod_big_rhs(-big), 100 % (-big))
+            self.assertEqual(div_big_lhs(big), big // 7)
+            self.assertEqual(mod_big_lhs(big), big % 7)
+            self.assertEqual(div_big_lhs(-big), (-big) // 7)
+            self.assertEqual(mod_big_lhs(-big), (-big) % 7)
+        for func in big_funcs:
+            self.assert_no_opcode(func, "BINARY_OP_EXTEND")
+
+        # bool and int subclasses must take the generic path.
+        class MyInt(int):
+            pass
+
+        def div_bool(a, b):
+            return a // b
+
+        def mod_bool(a, b):
+            return a % b
+
+        def div_sub(a, b):
+            return a // b
+
+        def mod_sub(a, b):
+            return a % b
+
+        sub_funcs = (div_bool, mod_bool, div_sub, mod_sub)
+        for _ in range(threshold):
+            self.assertEqual(div_bool(7, 2), 3)
+            self.assertEqual(mod_bool(7, 2), 1)
+            self.assertEqual(div_sub(7, 2), 3)
+            self.assertEqual(mod_sub(7, 2), 1)
+        for func in sub_funcs:
+            self.assert_specialized(func, "BINARY_OP_EXTEND")
+        seven = MyInt(7)
+        two = MyInt(2)
+        for _ in range(cooldown):
+            self.assertEqual(div_bool(True, True), 1)
+            self.assertEqual(div_bool(True, 2), 0)
+            self.assertEqual(mod_bool(True, True), 0)
+            self.assertEqual(mod_bool(True, 2), 1)
+            self.assertEqual(div_sub(seven, 2), 3)
+            self.assertEqual(mod_sub(seven, 2), 1)
+            self.assertEqual(div_sub(7, two), 3)
+            self.assertEqual(mod_sub(7, two), 1)
+        for func in sub_funcs:
+            self.assert_no_opcode(func, "BINARY_OP_EXTEND")
+
+    @cpython_only
+    @requires_specialization
     def test_load_super_attr(self):
         """Ensure that LOAD_SUPER_ATTR is specialized as expected."""
 
