@@ -642,9 +642,15 @@ Fibonacci(30,000), loop                   1.8x       1.6x
   faster from 15,000 to 30,000 bits.
 - Tests: the full test suite has no failure that ``main`` does not have, on
   Linux (debug build) and on Windows (PGO build).
-- Limits: it needs a 64-bit platform. C extensions must be compiled for the same
-  digit size, and those that read the digits directly must be adapted. ARM and
-  macOS are not measured.
+- Limits: it needs a 64-bit platform. ARM and macOS are not measured.
+- C extensions: wheels compiled for 30-bit digits install and load, but those
+  that read the digits give wrong results without an error. ``msgspec`` and
+  ``msgpack`` then write 2\ :sup:`32` as 0. They work once recompiled, and
+  ``gmpy2`` works either way. Three projects also need a code change: ``orjson``
+  (fixed 32-bit digits), Cython (``x * 1000`` overflows from 2\ :sup:`53`, and
+  int and float comparisons are wrong above it) and ``jpype1`` (its source
+  refuses this digit size). A different ABI tag would stop pip from installing
+  the 30-bit wheels.
 - Noise: the two builds of ``main`` differ by less than 2% in two thirds of the
   int results on Linux, and by less than 6% in 95% of them. With MSVC it is 4%
   and 19%. Most of the large differences are at 700 to 1,000 bits
