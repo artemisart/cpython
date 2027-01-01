@@ -645,8 +645,9 @@ Fibonacci(30,000), loop                   1.8x       1.6x
 - Limits: it needs a 64-bit platform. ARM and macOS are not measured.
 - C extensions: wheels compiled for 30-bit digits install and load, but those
   that read the digits give wrong results without an error. ``msgspec`` and
-  ``msgpack`` then write 2\ :sup:`32` as 0. They work once recompiled, and
-  ``gmpy2`` works either way. Three projects also need a code change: ``orjson``
+  ``msgpack`` then write 2\ :sup:`32` as 0, and ``numpy.random`` returns numbers
+  outside the requested range. They work once recompiled (numpy 2.6.0 passes its
+  tests like with ``main``), and ``gmpy2`` works either way. Three projects also need a code change: ``orjson``
   (fixed 32-bit digits), Cython (``x * 1000`` overflows from 2\ :sup:`53`, and
   int and float comparisons are wrong above it) and ``jpype1`` (its source
   refuses this digit size). A different ABI tag would stop pip from installing
