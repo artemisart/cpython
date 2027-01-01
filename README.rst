@@ -512,19 +512,25 @@ differ by about 20% between identical builds for 1,000 digits.
 60-bit int digits (prototype)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Branch: `claude/project-thread-dt1vr2`_ (``d4f2777``), built with
-``./configure --enable-big-digits=60``
+Branch: `claude/project-thread-dt1vr2`_ (``65db411``), built with
+``./configure --enable-big-digits=60``, or ``build.bat --enable-big-digits=60``
+on Windows
 
 CPython stores ints in digits of 30 bits. This prototype stores them in digits
 of 60 bits. The default stays 30. Ints of 31 to 60 bits then fit in one digit
 and take the same fast paths as small ints, and large ints have half as many
 digits. An int takes as much memory as before.
 
-It is measured on x86-64 Linux (Xeon, 2.1 GHz) against two builds of upstream
-``main`` (``35585a0``), all built like uv's Python: Clang 23, PGO, full LTO and
-BOLT.
+It is measured on a Xeon (x86-64, 2.1 GHz) against two builds of upstream
+``main`` (``35585a0``), with two compilers:
 
-**pyperformance** (1.14.0) is 1.02x to 1.03x faster on average over 122
+- Linux: built like uv's Python, with Clang 23, PGO, full LTO and BOLT.
+- MSVC: built on Windows like the python.org and uv installers, with Visual
+  Studio 2026, PGO and tail calls. The JIT is built but off. These builds were
+  timed under Wine on the same Linux machine, and only for int operations.
+
+**pyperformance** (1.14.0) on Linux, measured on the earlier version
+``d4f2777``, is 1.02x to 1.03x faster on average over 122
 results, and the two builds of ``main`` have the same average:
 
 ================================  =======
@@ -543,58 +549,90 @@ noise: the two builds of ``main`` differ by more than 2% in half of the
 results, and by more than 6% in one of ten. ``genshi`` does not run on this
 version of Python.
 
-**Int operations**, speedups by size in bits. Values below 1x are slower:
+**Int operations**, speedups by size in bits. Values below 1x are slower.
+
+Linux, Clang:
 
 ========================  =======  =======  =======  ========  ========  ==========  ===========
 Operation                 20 bits  40 bits  64 bits  128 bits  300 bits  3,000 bits  30,000 bits
 ========================  =======  =======  =======  ========  ========  ==========  ===========
-``x + y``                 1.0x     2.2x     0.91x    1.1x      1.0x      1.9x        1.9x
-``x - y``                 1.1x     2.5x     1.0x     1.2x      1.2x      2.0x        2.0x
-``x * y``                 2.1x     1.3x     1.1x     1.2x      2.1x      2.7x        2.9x
-``x // y`` [1]_           0.95x    2.1x     1.9x     1.1x      1.5x      3.3x        2.6x
-``x % 1000``              1.0x     1.3x     1.1x     1.4x      1.5x      2.1x        2.3x
+``x + y``                 0.96x    2.2x     0.90x    1.1x      1.1x      1.9x        2.0x
+``x - y``                 1.0x     2.5x     1.1x     1.2x      1.2x      2.0x        2.0x
+``x * y``                 2.2x     1.4x     1.1x     1.2x      2.2x      2.7x        2.8x
+``x // y`` [1]_           1.0x     2.1x     1.9x     1.1x      1.5x      3.3x        2.7x
+``x % 1000``              1.0x     1.3x     1.1x     1.4x      1.5x      2.2x        2.4x
 ``x / y``                 1.0x     1.1x     1.2x     1.3x      1.5x      2.3x        2.4x
-``x & y``                 1.0x     1.6x     1.0x     1.1x      1.1x      1.1x        0.97x
-``x ^ y``                 1.0x     1.7x     1.0x     1.1x      1.0x      0.89x       0.69x
-``x >> 3``                1.0x     1.4x     0.99x    1.0x      1.1x      1.2x        1.1x
-``x << 3``                1.0x     1.5x     1.0x     1.1x      0.97x     1.6x        1.6x
-``x < y``                 1.0x     1.8x     1.3x     1.3x      1.3x      1.3x        1.1x
-``hash(x)``               1.0x     1.4x     1.4x     1.4x      1.7x      2.1x        2.0x
+``x & y``                 1.0x     1.6x     1.0x     1.1x      1.1x      1.1x        0.98x
+``x ^ y``                 1.0x     1.7x     0.99x    1.0x      1.1x      0.89x       0.70x
+``x >> 3``                1.0x     1.4x     1.0x     1.1x      1.1x      1.2x        1.1x
+``x << 3``                1.0x     1.5x     1.0x     1.1x      1.0x      1.6x        1.6x
+``x < y``                 1.0x     1.7x     1.3x     1.3x      1.3x      1.3x        1.1x
+``hash(x)``               1.0x     1.4x     1.3x     1.4x      1.7x      2.1x        2.0x
 ``x.to_bytes()``          0.99x    1.0x     1.0x     1.0x      1.0x      1.3x        1.3x
-``int.from_bytes(x)``     0.99x    1.1x     0.99x    0.98x     0.96x     0.98x       0.94x
-``str(x)``                0.98x    1.1x     0.98x    1.0x      1.2x      2.1x        4.8x
-``int(string)``           0.99x    1.1x     1.0x     0.99x     1.1x      1.7x        2.2x
+``int.from_bytes(x)``     1.0x     1.1x     0.97x    0.98x     0.98x     1.0x        1.0x
+``str(x)``                1.0x     1.0x     0.99x    1.1x      1.2x      2.0x        4.8x
+``int(string)``           0.99x    1.1x     1.0x     0.98x     1.1x      1.6x        2.1x
 ``x * 1.5``               1.0x     2.6x     1.0x     1.0x
+========================  =======  =======  =======  ========  ========  ==========  ===========
+
+Windows build, MSVC:
+
+========================  =======  =======  =======  ========  ========  ==========  ===========
+Operation                 20 bits  40 bits  64 bits  128 bits  300 bits  3,000 bits  30,000 bits
+========================  =======  =======  =======  ========  ========  ==========  ===========
+``x + y``                 1.0x     2.3x     1.0x     1.1x      1.1x      1.4x        1.7x
+``x - y``                 1.1x     2.4x     1.0x     1.0x      1.1x      1.8x        1.8x
+``x * y``                 2.6x     1.3x     1.1x     1.3x      2.1x      3.3x        3.0x
+``x // y`` [1]_           0.99x    2.2x     1.9x     1.1x      1.5x      2.5x        2.4x
+``x % 1000``              0.97x    1.3x     1.0x     1.3x      1.2x      1.9x        2.2x
+``x / y``                 0.96x    1.1x     1.1x     1.2x      1.3x      1.7x        1.9x
+``x & y``                 1.0x     1.5x     1.0x     1.1x      1.1x      1.3x        1.5x
+``x ^ y``                 1.0x     1.7x     1.0x     1.1x      1.1x      1.4x        1.6x
+``x >> 3``                1.0x     1.4x     0.96x    1.0x      1.1x      1.1x        1.0x
+``x << 3``                0.97x    1.5x     1.0x     1.0x      1.1x      1.3x        1.5x
+``x < y``                 1.0x     1.5x     1.1x     1.1x      1.0x      1.1x        1.0x
+``hash(x)``               1.0x     1.4x     1.3x     1.3x      1.4x      2.0x        1.9x
+``x.to_bytes()``          1.2x     1.0x     1.0x     1.0x      1.3x      1.2x        1.2x
+``int.from_bytes(x)``     0.99x    1.1x     0.98x    0.97x     0.94x     0.94x       1.0x
+``str(x)``                1.0x     1.1x     1.0x     1.1x      1.3x      3.2x        6.6x
+``int(string)``           0.98x    0.97x    0.98x    0.99x     1.2x      1.9x        2.5x
+``x * 1.5``               1.0x     3.5x     1.0x     1.0x
 ========================  =======  =======  =======  ========  ========  ==========  ===========
 
 .. [1] y has half as many bits as x.
 
 **Programs** written in Python:
 
-========================================  =======
-Program                                   Speedup
-========================================  =======
-Recursive Fibonacci (small ints)          1.0x
-Collatz sequence, n queens (small ints)   1.0x
-CRC-32 (32 bits)                          1.3x
-Random numbers, LCG (31 to 61 bits)       1.3x
-FNV-1a hash (64 to 104 bits)              1.0x
-xorshift (64 bits)                        1.0x
-Pi, 300 decimal digits                    1.5x
-Pi, 2,000 decimal digits                  1.7x
-Fibonacci(30,000), loop                   1.8x
-``pow()``, RSA 1,024 bits                 2.5x
-``pow()``, RSA 4,096 bits                 3.4x
-========================================  =======
+========================================  =========  =======
+Program                                   uv, Linux  MSVC
+========================================  =========  =======
+Recursive Fibonacci (small ints)          1.0x       1.0x
+Collatz sequence, n queens (small ints)   1.0x       1.0x
+CRC-32 (32 bits)                          1.3x       1.4x
+Random numbers, LCG (31 to 61 bits)       1.3x       1.3x
+FNV-1a hash (64 to 104 bits)              1.0x       1.1x
+xorshift (64 bits)                        1.0x       1.0x
+Pi, 300 decimal digits                    1.5x       1.3x
+Pi, 2,000 decimal digits                  1.7x       1.5x
+Fibonacci(30,000), loop                   1.8x       1.6x
+``pow()``, RSA 1,024 bits                 2.4x       2.3x
+``pow()``, RSA 4,096 bits                 3.3x       2.8x
+========================================  =========  =======
 
 - Ints up to 30 bits keep their speed. Their products gain when the result has
   31 to 60 bits, because it now fits in one digit.
-- Slower: ``x ^ y`` from about 700 bits (0.69x to 0.92x) and ``x & y`` from
-  90,000 bits (0.77x to 0.91x). For ``^``, Clang no longer vectorizes the loop
-  in the PGO build. In a plain ``-O3`` build both keep their speed.
-- Also slower: ``math.gcd()`` of 96 to 128 bits (0.9x), ``x + y`` at 64 bits
-  (0.91x), shifts at 90 bits (0.93x) and ``int.from_bytes()`` from 700 bits
-  (0.92x to 0.98x).
+- Slower on Linux: ``x ^ y`` from about 700 bits (0.67x to 0.93x) and ``x & y``
+  from 90,000 bits (0.76x to 0.92x). For ``^``, Clang no longer vectorizes the
+  loop in the PGO build. In a plain ``-O3`` build both keep their speed. MSVC
+  does not have these slowdowns.
+- Also slower on Linux: ``x + y`` at 64 bits (0.90x) and ``x << 7`` at 90 bits
+  (0.91x).
+- Slower with MSVC: ``-x`` up to 30 bits (0.72x to 0.75x, 2 ns) and at 62 to 90
+  bits (0.86x to 0.89x), ``x.bit_count()`` (0.9x), ``hash(x)`` of cached ints
+  (0.87x to 0.92x), dict lookups with keys of 31 to 60 bits (0.86x to 0.90x) and
+  ``int.from_bytes()`` of 120 to 720 bits (0.90x to 0.98x). In a second MSVC
+  build of the same code (without the JIT), ``-x`` runs at 0.84x to 0.87x and ``hash(x)`` keeps
+  its speed, so a part of this is the code layout.
 - Large products also beat `int-mul-blocks`_: in plain ``-O3`` builds,
   ``x * y`` at 3,000 bits is 3.4x faster than ``main`` with 60-bit digits, and
   2.1x with the blocks.
@@ -602,11 +640,15 @@ Fibonacci(30,000), loop                   1.8x
   module at 14,400 bits instead of 30,000. This does not need 60-bit digits: in
   a plain ``-O3`` build, switching at 12,000 bits makes ``main`` 1.5x to 1.8x
   faster from 15,000 to 30,000 bits.
-- Limits: it needs a compiler with ``__int128`` and a 64-bit C ``long``, so it
-  does not build with MSVC or on 32-bit systems. C extensions that read the
-  digits directly must be adapted. ARM and macOS are not measured.
-- Noise: the two builds of ``main`` differ by less than 1% in two thirds of
-  the int results, and by less than 5% in 95% of them.
+- Tests: the full test suite has no failure that ``main`` does not have, on
+  Linux (debug build) and on Windows (PGO build).
+- Limits: it needs a 64-bit platform. C extensions must be compiled for the same
+  digit size, and those that read the digits directly must be adapted. ARM and
+  macOS are not measured.
+- Noise: the two builds of ``main`` differ by less than 2% in two thirds of the
+  int results on Linux, and by less than 6% in 95% of them. With MSVC it is 4%
+  and 19%. Most of the large differences are at 700 to 1,000 bits
+  and at 9,000 bits.
 
 Ints up to 64 bits, with 30-bit digits
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
