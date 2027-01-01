@@ -11,6 +11,7 @@
 #include "pycore_interp.h"        // _PyInterpreterState_GetConfig()
 #include "pycore_import.h"        // _PyImport_LazyImportModuleLevelObject  ()
 #include "pycore_iterobject.h"    // _PyCallIter_NewEx()
+#include "pycore_list.h"          // _PyListIterObject
 #include "pycore_long.h"          // _PyLong_CompactValue
 #include "pycore_modsupport.h"    // _PyArg_NoKwnames()
 #include "pycore_object.h"        // _Py_AddToAllObjects()
@@ -369,6 +370,9 @@ static PyObject *
 builtin_abs(PyObject *module, PyObject *number)
 /*[clinic end generated code: output=861a9db97dee0595 input=a356196903543505]*/
 {
+    if (PyLong_CheckExact(number)) {
+        return PyLong_Type.tp_as_number->nb_absolute(number);
+    }
     return PyNumber_Absolute(number);
 }
 
@@ -996,6 +1000,9 @@ static PyObject *
 builtin_divmod_impl(PyObject *module, PyObject *x, PyObject *y)
 /*[clinic end generated code: output=b06d8a5f6e0c745e input=175ad9c84ff41a85]*/
 {
+    if (PyLong_CheckExact(x) && PyLong_CheckExact(y)) {
+        return PyLong_Type.tp_as_number->nb_divmod(x, y);
+    }
     return PyNumber_Divmod(x, y);
 }
 
@@ -1910,6 +1917,58 @@ builtin_locals_impl(PyObject *module)
 }
 
 
+#ifndef Py_GIL_DISABLED
+/* If iter is the iterator of a list or a tuple that is not exhausted, set
+   *items, *size and *index to its state, and return 1. */
+static inline int
+get_sequence_of_iterator(PyObject *iter, PyObject ***items, Py_ssize_t *size,
+                         Py_ssize_t **index)
+{
+    if (Py_IS_TYPE(iter, &PyListIter_Type)) {
+        _PyListIterObject *it = (_PyListIterObject *)iter;
+        if (it->it_seq != NULL && it->it_index >= 0) {
+            *items = it->it_seq->ob_item;
+            *size = PyList_GET_SIZE(it->it_seq);
+            *index = &it->it_index;
+            return 1;
+        }
+    }
+    else if (Py_IS_TYPE(iter, &PyTupleIter_Type)) {
+        _PyTupleIterObject *it = (_PyTupleIterObject *)iter;
+        if (it->it_seq != NULL && it->it_index >= 0) {
+            *items = it->it_seq->ob_item;
+            *size = PyTuple_GET_SIZE(it->it_seq);
+            *index = &it->it_index;
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
+
+/* Return the first smallest (if op is Py_LT) or largest (if op is Py_GT) of the
+   ints at the start of an array, and set *count to their number.  Return NULL
+   without an exception if the first item is not an int. */
+static PyObject *
+min_max_of_ints(PyObject *const *items, Py_ssize_t size, int op,
+                Py_ssize_t *count)
+{
+    PyObject *best = NULL;
+    Py_ssize_t i = 0;
+    if (size > 0 && PyLong_CheckExact(items[0])) {
+        best = items[0];
+        for (i = 1; i < size && PyLong_CheckExact(items[i]); i++) {
+            Py_ssize_t cmp = _PyLong_ExactCompare((PyLongObject *)items[i],
+                                                  (PyLongObject *)best);
+            if (op == Py_LT ? cmp < 0 : cmp > 0) {
+                best = items[i];
+            }
+        }
+    }
+    *count = i;
+    return best;
+}
+
 static PyObject *
 min_max(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames, int op)
 {
@@ -1952,6 +2011,33 @@ min_max(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames, int op)
 
     maxitem = NULL; /* the result */
     maxval = NULL;  /* the value associated with the result */
+    if (keyfunc == NULL) {
+        /* Compare ints without calling functions.  The loop below handles the
+           other items. */
+        Py_ssize_t count;
+        if (it == NULL) {
+            maxitem = min_max_of_ints(args, nargs, op, &count);
+            args += count;
+            nargs -= count;
+        }
+#ifndef Py_GIL_DISABLED
+        else {
+            PyObject **items;
+            Py_ssize_t size, *index;
+            if (get_sequence_of_iterator(it, &items, &size, &index)
+                && *index < size)
+            {
+                maxitem = min_max_of_ints(items + *index, size - *index, op,
+                                          &count);
+                *index += count;
+            }
+        }
+#endif
+        if (maxitem != NULL) {
+            Py_INCREF(maxitem);
+            maxval = Py_NewRef(maxitem);
+        }
+    }
     while (1) {
         if (it == NULL) {
             if (nargs-- <= 0) {
@@ -2757,6 +2843,30 @@ int_total_add(int_total *total, PyLongObject *v)
 #endif
 }
 
+/* Add the next items of the iterator of a list or a tuple, up to the first that
+   is not an int or is too large.  This doesn't run any code that can change the
+   list, so there is no need for references to the items. */
+static void
+sum_ints_of_sequence(PyObject *iter, int_total *total)
+{
+#ifndef Py_GIL_DISABLED
+    PyObject **items;
+    Py_ssize_t size, *index;
+    if (get_sequence_of_iterator(iter, &items, &size, &index)) {
+        int_total sum = *total;
+        Py_ssize_t i = *index;
+        while (i < size
+               && (PyLong_CheckExact(items[i]) || PyBool_Check(items[i]))
+               && int_total_add(&sum, (PyLongObject *)items[i]))
+        {
+            i++;
+        }
+        *index = i;
+        *total = sum;
+    }
+#endif
+}
+
 static PyObject *
 int_total_as_int(int_total total)
 {
@@ -2832,6 +2942,7 @@ builtin_sum_impl(PyObject *module, PyObject *iterable, PyObject *start)
         /* If this already overflowed, don't even enter the loop. */
         if (int_total_add(&i_result, (PyLongObject *)result)) {
             Py_SETREF(result, NULL);
+            sum_ints_of_sequence(iter, &i_result);
         }
         while(result == NULL) {
             item = PyIter_Next(iter);

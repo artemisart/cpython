@@ -1625,6 +1625,13 @@ PyNumber_Float(PyObject *o)
     if (PyFloat_CheckExact(o)) {
         return Py_NewRef(o);
     }
+    if (PyLong_CheckExact(o)) {
+        double x = PyLong_AsDouble(o);
+        if (x == -1.0 && PyErr_Occurred()) {
+            return NULL;
+        }
+        return PyFloat_FromDouble(x);
+    }
 
     PyNumberMethods *m = Py_TYPE(o)->tp_as_number;
     if (m && m->nb_float) { /* This should include subclasses of float */

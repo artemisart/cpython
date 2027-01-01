@@ -2207,6 +2207,53 @@ class BuiltinTest(ComplexesAreIdenticalMixin, unittest.TestCase):
 
     # test_str(): see test_str.py and test_bytes.py for str() tests.
 
+    def test_min_max_sum_of_ints(self):
+        # Lists and tuples of ints have a fast path.
+        small, medium, large = [3, -7, 300, 0], [2**40, -2**45, 5], [2**90, -2**200]
+        for items in (small, medium, large, small + medium + large,
+                      small + [1.5] + medium, [True, 2, False], [2, True, 5],
+                      small + [10.0**300, -10.0**300] + large,
+                      [2**64 - 1] * 5 + [-2**64 + 1] * 7, [2**63, 2**63, 0.5]):
+            for shift in range(len(items)):
+                items = items[1:] + items[:1]
+                with self.subTest(items=items):
+                    smallest = largest = items[0]
+                    for x in items:
+                        smallest = x if x < smallest else smallest
+                        largest = x if x > largest else largest
+                    total = sum(x for x in items)
+                    for cls in (list, tuple, iter):
+                        self.assertIs(min(cls(items)), smallest)
+                        self.assertIs(max(cls(items)), largest)
+                        self.assertIs(min(cls(items), key=None), smallest)
+                        self.assertIs(max(cls(items), key=lambda x: -x),
+                                      smallest)
+                        self.assertEqual(sum(cls(items)), total)
+                        self.assertEqual(type(sum(cls(items))), type(total))
+                    self.assertIs(min(*items), smallest)
+                    self.assertIs(max(*items), largest)
+        # The first of equal items is returned.
+        a, b = int('2000'), int('2000')
+        for func in (min, max):
+            self.assertIs(func(a, b), a)
+            self.assertIs(func([b, a]), b)
+            self.assertIs(func(a, 2000.0), a)
+        # Iterators
+        for cls in (list, tuple):
+            for func, expected in ((min, 2), (max, 4), (sum, 9)):
+                it = iter(cls([1, 2, 3, 4]))
+                next(it)
+                self.assertEqual(func(it), expected)
+                self.assertEqual(list(it), [])
+                if func is sum:
+                    self.assertEqual(func(it), 0)
+                else:
+                    self.assertRaises(ValueError, func, it)
+                    self.assertEqual(func(it, default=7), 7)
+                it = iter(cls([1, 2, 'a', 3]))
+                self.assertRaises(TypeError, func, it)
+                self.assertEqual(list(it), [3])
+
     def test_sum(self):
         self.assertEqual(sum([]), 0)
         self.assertEqual(sum(list(range(2,8))), 27)
