@@ -2195,6 +2195,69 @@ BITWISE_LONGS_ACTION(compactlongs_and, &)
 BITWISE_LONGS_ACTION(compactlongs_xor, ^)
 #undef BITWISE_LONGS_ACTION
 
+static int
+compactlongs_nonzero_rhs_guard(PyObject *lhs, PyObject *rhs)
+{
+    return compactlongs_guard(lhs, rhs) && !_PyLong_IsZero((PyLongObject *)rhs);
+}
+
+/* Floor division and remainder follow Python's sign rules: the quotient
+   is rounded toward minus infinity and the remainder has the sign of the
+   divisor. (C's / truncates toward zero and C's % has the sign of the
+   dividend.) */
+
+static PyObject *
+compactlongs_floor_div(PyObject *lhs, PyObject *rhs)
+{
+    Py_ssize_t a = _PyLong_CompactValue((PyLongObject *)lhs);
+    Py_ssize_t b = _PyLong_CompactValue((PyLongObject *)rhs);
+    Py_ssize_t q = a / b;
+    Py_ssize_t r = a % b;
+    if (r != 0 && ((r < 0) != (b < 0))) {
+        q--;
+    }
+    return PyLong_FromSsize_t(q);
+}
+
+static PyObject *
+compactlongs_mod(PyObject *lhs, PyObject *rhs)
+{
+    Py_ssize_t a = _PyLong_CompactValue((PyLongObject *)lhs);
+    Py_ssize_t b = _PyLong_CompactValue((PyLongObject *)rhs);
+    Py_ssize_t r = a % b;
+    if (r != 0 && ((r < 0) != (b < 0))) {
+        r += b;
+    }
+    return PyLong_FromSsize_t(r);
+}
+
+/* float-float */
+
+static inline int
+float_float_guard(PyObject *lhs, PyObject *rhs)
+{
+    return (
+        PyFloat_CheckExact(lhs) &&
+        !isnan(PyFloat_AS_DOUBLE(lhs)) &&
+        PyFloat_CheckExact(rhs) &&
+        !isnan(PyFloat_AS_DOUBLE(rhs))
+    );
+}
+
+static inline int
+nonzero_float_float_guard(PyObject *lhs, PyObject *rhs)
+{
+    return (
+        float_float_guard(lhs, rhs) && PyFloat_AS_DOUBLE(rhs) != 0.0
+    );
+}
+
+static PyObject *
+float_float_true_div(PyObject *lhs, PyObject *rhs)
+{
+    return PyFloat_FromDouble(PyFloat_AS_DOUBLE(lhs) / PyFloat_AS_DOUBLE(rhs));
+}
+
 /* float-long */
 
 static inline int
@@ -2274,6 +2337,16 @@ static _PyBinaryOpSpecializationDescr binaryop_extend_descrs[] = {
     {NB_INPLACE_OR, compactlongs_guard, compactlongs_or, &PyLong_Type, 1, NULL, NULL},
     {NB_INPLACE_AND, compactlongs_guard, compactlongs_and, &PyLong_Type, 1, NULL, NULL},
     {NB_INPLACE_XOR, compactlongs_guard, compactlongs_xor, &PyLong_Type, 1, NULL, NULL},
+    /* The result of // or % may be a cached small int (and may even alias
+       an operand, e.g. x // 1 is x), so it is not guaranteed to be fresh. */
+    {NB_FLOOR_DIVIDE, compactlongs_nonzero_rhs_guard, compactlongs_floor_div, &PyLong_Type, 0, NULL, NULL},
+    {NB_INPLACE_FLOOR_DIVIDE, compactlongs_nonzero_rhs_guard, compactlongs_floor_div, &PyLong_Type, 0, NULL, NULL},
+    {NB_REMAINDER, compactlongs_nonzero_rhs_guard, compactlongs_mod, &PyLong_Type, 0, NULL, NULL},
+    {NB_INPLACE_REMAINDER, compactlongs_nonzero_rhs_guard, compactlongs_mod, &PyLong_Type, 0, NULL, NULL},
+
+    /* float-float arithmetic: guards also check for NaN and zero divisors. */
+    {NB_TRUE_DIVIDE, nonzero_float_float_guard, float_float_true_div, &PyFloat_Type, 1, NULL, NULL},
+    {NB_INPLACE_TRUE_DIVIDE, nonzero_float_float_guard, float_float_true_div, &PyFloat_Type, 1, NULL, NULL},
 
     /* float-long arithmetic: guards also check NaN and compactness. */
     {NB_ADD, float_compactlong_guard, float_compactlong_add, &PyFloat_Type, 1, NULL, NULL},
