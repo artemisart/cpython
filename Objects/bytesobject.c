@@ -15,6 +15,7 @@
 #include "pycore_list.h"          // _PyList_GetItemRef
 #include "pycore_object.h"        // _PyObject_GC_TRACK
 #include "pycore_pymem.h"         // PYMEM_CLEANBYTE
+#include "pycore_sliceobject.h"   // _PySliceIndex_IsCompactOrNone()
 #include "pycore_strhex.h"        // _Py_strhex_with_sep()
 #include "pycore_unicodeobject.h" // _PyUnicode_FormatLong()
 
@@ -1848,6 +1849,32 @@ bytes_subscript(PyObject *op, PyObject* item)
                      Py_TYPE(item)->tp_name);
         return NULL;
     }
+}
+
+PyObject *
+_PyBytes_BinarySlice(PyObject *container, PyObject *start, PyObject *stop)
+{
+    assert(PyBytes_CheckExact(container));
+    assert(_PySliceIndex_IsCompactOrNone(start));
+    assert(_PySliceIndex_IsCompactOrNone(stop));
+    Py_ssize_t len = PyBytes_GET_SIZE(container);
+    Py_ssize_t istart = 0;
+    Py_ssize_t istop = PY_SSIZE_T_MAX;
+    if (!Py_IsNone(start)) {
+        istart = _PyLong_CompactValue((PyLongObject *)start);
+    }
+    if (!Py_IsNone(stop)) {
+        istop = _PyLong_CompactValue((PyLongObject *)stop);
+    }
+    Py_ssize_t slicelength = PySlice_AdjustIndices(len, &istart, &istop, 1);
+    if (slicelength <= 0) {
+        return Py_GetConstant(Py_CONSTANT_EMPTY_BYTES);
+    }
+    if (istart == 0 && slicelength == len) {
+        return Py_NewRef(container);
+    }
+    return _PyBytes_FromStringAndSize(PyBytes_AS_STRING(container) + istart,
+                                      slicelength);
 }
 
 static int

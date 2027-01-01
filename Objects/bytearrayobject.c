@@ -10,6 +10,7 @@
 #include "pycore_strhex.h"        // _Py_strhex_with_sep()
 #include "pycore_long.h"          // _PyLong_FromUnsignedChar()
 #include "pycore_pyatomic_ft_wrappers.h"
+#include "pycore_sliceobject.h"   // _PySliceIndex_IsCompactOrNone()
 #include "bytesobject.h"
 
 /*[clinic input]
@@ -611,6 +612,35 @@ bytearray_subscript(PyObject *op, PyObject *index)
     Py_END_CRITICAL_SECTION();
     return ret;
 
+}
+
+PyObject *
+_PyByteArray_BinarySlice(PyObject *container, PyObject *start, PyObject *stop)
+{
+    assert(PyByteArray_CheckExact(container));
+    assert(_PySliceIndex_IsCompactOrNone(start));
+    assert(_PySliceIndex_IsCompactOrNone(stop));
+    Py_ssize_t istart = 0;
+    Py_ssize_t istop = PY_SSIZE_T_MAX;
+    if (!Py_IsNone(start)) {
+        istart = _PyLong_CompactValue((PyLongObject *)start);
+    }
+    if (!Py_IsNone(stop)) {
+        istop = _PyLong_CompactValue((PyLongObject *)stop);
+    }
+    PyObject *ret;
+    Py_BEGIN_CRITICAL_SECTION(container);
+    Py_ssize_t len = PyByteArray_GET_SIZE(container);
+    Py_ssize_t slicelength = PySlice_AdjustIndices(len, &istart, &istop, 1);
+    if (slicelength <= 0) {
+        ret = PyByteArray_FromStringAndSize("", 0);
+    }
+    else {
+        ret = PyByteArray_FromStringAndSize(
+            PyByteArray_AS_STRING(container) + istart, slicelength);
+    }
+    Py_END_CRITICAL_SECTION();
+    return ret;
 }
 
 static int

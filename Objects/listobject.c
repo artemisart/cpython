@@ -13,6 +13,7 @@
 #include "pycore_object.h"        // _PyObject_GC_TRACK(), _PyDebugAllocatorStats()
 #include "pycore_pyatomic_ft_wrappers.h"
 #include "pycore_setobject.h"     // _PySet_NextEntryRef()
+#include "pycore_sliceobject.h"   // _PySliceIndex_IsCompactOrNone()
 #include "pycore_stackref.h"      // _Py_TryIncrefCompareStackRef()
 #include "pycore_tuple.h"         // _PyTuple_FromArraySteal()
 #include "pycore_typeobject.h"    // _Py_TYPE_VERSION_LIST
@@ -1168,6 +1169,50 @@ list_ass_slice(PyListObject *a, Py_ssize_t ilow, Py_ssize_t ihigh, PyObject *v)
     return ret;
 }
 
+/* Compute the slice length for lst[start:stop:step] and adjust start and stop
+   so that s[5:2] = [..] inserts at the right place: before 5, not before 2. */
+static Py_ssize_t
+adjust_slice_indexes(PyListObject *lst,
+                     Py_ssize_t *start, Py_ssize_t *stop,
+                     Py_ssize_t step)
+{
+    Py_ssize_t slicelength = PySlice_AdjustIndices(Py_SIZE(lst), start, stop,
+                                                   step);
+
+    /* Make sure s[5:2] = [..] inserts at the right place:
+        before 5, not before 2. */
+    if ((step < 0 && *start < *stop) ||
+        (step > 0 && *start > *stop))
+        *stop = *start;
+
+    return slicelength;
+}
+
+/* Assign a[istart:istop] = value with step 1, where istart and istop are the
+ * unadjusted slice bounds as returned by PySlice_Unpack().
+ * The list must be locked by the caller. */
+static int
+list_ass_slice_step1_lock_held(PyListObject *self, Py_ssize_t istart,
+                               Py_ssize_t istop, PyObject *value)
+{
+    PyObject *seq;
+    /* protect against a[1:2] = a */
+    if (self == (PyListObject *)value) {
+        seq = list_slice_lock_held(self, 0, Py_SIZE(self));
+    }
+    else {
+        seq = PySequence_Fast(value, "must assign iterable "
+                                     "to extended slice");
+    }
+    if (seq == NULL) {
+        return -1;
+    }
+    adjust_slice_indexes(self, &istart, &istop, 1);
+    int res = list_ass_slice_lock_held(self, istart, istop, seq);
+    Py_DECREF(seq);
+    return res;
+}
+
 int
 PyList_SetSlice(PyObject *a, Py_ssize_t ilow, Py_ssize_t ihigh, PyObject *v)
 {
@@ -1176,6 +1221,37 @@ PyList_SetSlice(PyObject *a, Py_ssize_t ilow, Py_ssize_t ihigh, PyObject *v)
         return -1;
     }
     return list_ass_slice((PyListObject *)a, ilow, ihigh, v);
+}
+
+int
+_PyList_StoreSlice(PyObject *container, PyObject *start, PyObject *stop,
+                   PyObject *value)
+{
+    assert(PyList_CheckExact(container));
+    assert(_PySliceIndex_IsCompactOrNone(start));
+    assert(_PySliceIndex_IsCompactOrNone(stop));
+    Py_ssize_t istart = 0;
+    Py_ssize_t istop = PY_SSIZE_T_MAX;
+    if (!Py_IsNone(start)) {
+        istart = _PyLong_CompactValue((PyLongObject *)start);
+    }
+    if (!Py_IsNone(stop)) {
+        istop = _PyLong_CompactValue((PyLongObject *)stop);
+    }
+    PyListObject *self = (PyListObject *)container;
+    int res;
+#ifdef Py_GIL_DISABLED
+    if (value != container && PyList_CheckExact(value)) {
+        Py_BEGIN_CRITICAL_SECTION2(self, value);
+        res = list_ass_slice_step1_lock_held(self, istart, istop, value);
+        Py_END_CRITICAL_SECTION2();
+        return res;
+    }
+#endif
+    Py_BEGIN_CRITICAL_SECTION(self);
+    res = list_ass_slice_step1_lock_held(self, istart, istop, value);
+    Py_END_CRITICAL_SECTION();
+    return res;
 }
 
 static int
@@ -3933,23 +4009,6 @@ list_subscript(PyObject* _self, PyObject* item)
     }
 }
 
-static Py_ssize_t
-adjust_slice_indexes(PyListObject *lst,
-                     Py_ssize_t *start, Py_ssize_t *stop,
-                     Py_ssize_t step)
-{
-    Py_ssize_t slicelength = PySlice_AdjustIndices(Py_SIZE(lst), start, stop,
-                                                   step);
-
-    /* Make sure s[5:2] = [..] inserts at the right place:
-        before 5, not before 2. */
-    if ((step < 0 && *start < *stop) ||
-        (step > 0 && *start > *stop))
-        *stop = *start;
-
-    return slicelength;
-}
-
 static int
 list_ass_subscript_lock_held(PyObject *_self, PyObject *item, PyObject *value)
 {
@@ -4036,6 +4095,9 @@ list_ass_subscript_lock_held(PyObject *_self, PyObject *item, PyObject *value)
         }
         else {
             /* assign slice */
+            if (step == 1) {
+                return list_ass_slice_step1_lock_held(self, start, stop, value);
+            }
             PyObject *ins, *seq;
             PyObject **garbage, **seqitems, **selfitems;
             Py_ssize_t i;
@@ -4056,12 +4118,6 @@ list_ass_subscript_lock_held(PyObject *_self, PyObject *item, PyObject *value)
 
             Py_ssize_t slicelength = adjust_slice_indexes(self, &start, &stop,
                                                           step);
-
-            if (step == 1) {
-                int res = list_ass_slice_lock_held(self, start, stop, seq);
-                Py_DECREF(seq);
-                return res;
-            }
 
             if (PySequence_Fast_GET_SIZE(seq) != slicelength) {
                 PyErr_Format(PyExc_ValueError,

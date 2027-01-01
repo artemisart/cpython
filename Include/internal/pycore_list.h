@@ -17,6 +17,10 @@ extern "C" {
 PyAPI_FUNC(PyObject*) _PyList_Extend(PyListObject *, PyObject *);
 PyAPI_FUNC(PyObject) *_PyList_SliceSubscript(PyObject*, PyObject*);
 PyAPI_FUNC(PyObject *) _PyList_BinarySlice(PyObject *, PyObject *, PyObject *);
+// Implements container[start:stop] = value for an exact list.  start and stop
+// must each be Py_None or an exact compact int (see
+// _PySliceIndex_IsCompactOrNone()).
+PyAPI_FUNC(int) _PyList_StoreSlice(PyObject *, PyObject *, PyObject *, PyObject *);
 PyAPI_FUNC(PyObject *) _PyList_Concat(PyObject *, PyObject *);
 extern void _PyList_DebugMallocStats(FILE *out);
 // _PyList_GetItemRef should be used only when the object is known as a list

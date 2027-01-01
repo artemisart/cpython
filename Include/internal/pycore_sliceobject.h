@@ -14,6 +14,15 @@ extern "C" {
 PyAPI_FUNC(PyObject *)
 _PyBuildSlice_ConsumeRefs(PyObject *start, PyObject *stop, PyObject *step);
 
+// Return 1 if *v* can be used as a slice index without calling user code,
+// i.e. it is Py_None or an exact compact int.
+static inline int
+_PySliceIndex_IsCompactOrNone(PyObject *v)
+{
+    return Py_IsNone(v) ||
+           (PyLong_CheckExact(v) && _PyLong_IsCompact((PyLongObject *)v));
+}
+
 #ifdef __cplusplus
 }
 #endif
