@@ -14,7 +14,6 @@ extern "C" {
    integer type, and one set for 15-bit digits with each digit stored in an
    unsigned short.  The value of PYLONG_BITS_IN_DIGIT, defined either at
    configure time or in pyport.h, is used to decide which digit size to use.
-   60-bit digits need a compiler with a 128-bit integer type.
 
    Type 'digit' should be able to hold 2*PyLong_BASE-1, and type 'twodigits'
    should be an unsigned integer type able to hold all integers up to
