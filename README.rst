@@ -640,6 +640,12 @@ Fibonacci(30,000), loop                   1.8x       1.6x
   module at 14,400 bits instead of 30,000. This does not need 60-bit digits: in
   a plain ``-O3`` build, switching at 12,000 bits makes ``main`` 1.5x to 1.8x
   faster from 15,000 to 30,000 bits.
+- A compatible alternative, tried only as a quick test: keep 30-bit digits in
+  memory and compute on two digits at a time. Wheels for 30-bit digits then work
+  unchanged. In plain ``-O3`` Linux builds, ``x * y`` from 600 bits is 2.3x to
+  3.3x faster than ``main`` (3.2x to 3.9x with 60-bit digits), and ``x + y``
+  from 2,000 bits 1.4x to 1.6x (1.5x to 1.9x). Below 100 bits this version is
+  slower (0.8x to 0.9x), because it has no fast path for these sizes yet.
 - Tests: the full test suite has no failure that ``main`` does not have, on
   Linux (debug build) and on Windows (PGO build).
 - Limits: it needs a 64-bit platform. ARM and macOS are not measured.
