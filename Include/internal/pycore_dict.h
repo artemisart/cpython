@@ -52,6 +52,16 @@ extern int _PyDict_HasOnlyStringKeys(PyObject *mp);
 PyAPI_FUNC(PyObject *) _PyDict_Subscript(PyObject *self, PyObject *key);
 PyAPI_FUNC(PyObject *) _PyDict_SubscriptKnownHash(PyObject *self, PyObject *key, Py_hash_t hash);
 PyAPI_FUNC(int) _PyDict_StoreSubscript(PyObject *self, PyObject *key, PyObject *value);
+PyAPI_FUNC(int) _PySlot_DictStoreSubscript(PyObject *self, PyObject *key, PyObject *value);
+
+// True for types whose mp_ass_subscript stores directly into a dict.
+// _PySlot_DictStoreSubscript is used when only __delitem__ is overridden.
+static inline int
+_PyDict_IsStoreSubscriptSlot(objobjargproc slot)
+{
+    return slot == _PyDict_StoreSubscript ||
+           slot == _PySlot_DictStoreSubscript;
+}
 
 // Export for '_ctypes' shared extension
 PyAPI_FUNC(Py_ssize_t) _PyDict_SizeOf(PyDictObject *);

@@ -10930,6 +10930,18 @@ slot_mp_ass_subscript(PyObject *self, PyObject *key, PyObject *value)
     return 0;
 }
 
+/* Used for dict subclasses that inherit dict.__setitem__ but override
+   __delitem__.  Stores bypass the method lookup; deletes still dispatch to
+   __delitem__ through the generic slot wrapper. */
+int
+_PySlot_DictStoreSubscript(PyObject *self, PyObject *key, PyObject *value)
+{
+    if (value != NULL) {
+        return _PyDict_StoreSubscript(self, key, value);
+    }
+    return slot_mp_ass_subscript(self, key, value);
+}
+
 SLOT1BIN(slot_nb_add, nb_add, __add__, __radd__)
 SLOT1BIN(slot_nb_subtract, nb_subtract, __sub__, __rsub__)
 SLOT1BIN(slot_nb_multiply, nb_multiply, __mul__, __rmul__)
@@ -12241,6 +12253,10 @@ update_one_slot(PyTypeObject *type, pytype_slotdef *p, pytype_slotdef **next_p,
     // Set to 1 if the generic wrapper is necessary
     int use_generic = 0;
 
+    // Set to 1 if __setitem__ resolves to dict's own store implementation.
+    // This allows a store-only specialization when __delitem__ is overridden.
+    int dict_store = 0;
+
     int offset = p->offset;
     void **ptr = slotptr(type, offset);
 
@@ -12309,6 +12325,11 @@ update_one_slot(PyTypeObject *type, pytype_slotdef *p, pytype_slotdef **next_p,
                 is_subtype_with_mro(lookup_tp_mro(type), type, PyDescr_TYPE(d)))
             {
                 specific = d->d_wrapped;
+                if (p->name_strobj == &_Py_ID(__setitem__) &&
+                    d->d_wrapped == (void *)_PyDict_StoreSubscript)
+                {
+                    dict_store = 1;
+                }
             }
             else {
                 /* We cannot use the specific slot function because either
@@ -12371,6 +12392,12 @@ update_one_slot(PyTypeObject *type, pytype_slotdef *p, pytype_slotdef **next_p,
     void *slot_value;
     if (specific && !use_generic) {
         slot_value = specific;
+    } else if (dict_store && use_generic &&
+               (type->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
+               ptr == (void **)&type->tp_as_mapping->mp_ass_subscript)
+    {
+        /* __setitem__ is dict's, __delitem__ is overridden. */
+        slot_value = (void *)_PySlot_DictStoreSubscript;
     } else {
         slot_value = generic;
     }

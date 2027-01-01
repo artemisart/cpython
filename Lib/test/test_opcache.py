@@ -2087,6 +2087,36 @@ class TestSpecializer(TestBase):
         binary_subscr_dict_subclass_override()
         self.assert_no_opcode(binary_subscr_dict_subclass_override, "BINARY_OP_SUBSCR_DICT")
 
+        # __missing__ is looked up dynamically by _PyDict_Subscript, so
+        # adding it after specialization must be honoured, and adding
+        # __getitem__ must deoptimize to the override.
+        def binary_subscr_dict_subclass_mutate():
+            class MyDict(dict):
+                pass
+
+            def read(o, key):
+                return o[key]
+
+            a = MyDict({1: 2})
+            for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+                self.assertEqual(read(a, 1), 2)
+            self.assert_specialized(read, "BINARY_OP_SUBSCR_DICT")
+
+            MyDict.__missing__ = lambda self, key: 42
+            self.assertEqual(read(a, 7), 42)
+            self.assert_specialized(read, "BINARY_OP_SUBSCR_DICT")
+
+            def __getitem__(self, key):
+                return 99
+
+            MyDict.__getitem__ = __getitem__
+            for _ in range(_testinternalcapi.SPECIALIZATION_COOLDOWN):
+                self.assertEqual(read(a, 1), 99)
+            self.assertEqual(read(a, 7), 99)
+            self.assert_no_opcode(read, "BINARY_OP_SUBSCR_DICT")
+
+        binary_subscr_dict_subclass_mutate()
+
         def binary_subscr_str_int():
             for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
                 a = "foobar"
@@ -2168,6 +2198,108 @@ class TestSpecializer(TestBase):
 
         store_subscr_dict_subclass_override()
         self.assert_no_opcode(store_subscr_dict_subclass_override, "STORE_SUBSCR_DICT")
+
+        # Counter inherits dict.__setitem__ but overrides __delitem__; its
+        # mp_ass_subscript slot must still allow the dict store specialization.
+        def store_subscr_counter():
+            a = collections.Counter()
+            for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+                a['x'] += 1
+            self.assertEqual(
+                a['x'], _testinternalcapi.SPECIALIZATION_THRESHOLD)
+            del a['x']
+            self.assertEqual(a['x'], 0)
+
+        store_subscr_counter()
+        self.assert_specialized(store_subscr_counter, "STORE_SUBSCR_DICT")
+        self.assert_no_opcode(store_subscr_counter, "STORE_SUBSCR")
+
+        def store_subscr_dict_subclass_delitem_override():
+            calls = []
+
+            class MyDict(dict):
+                def __delitem__(self, key):
+                    super().__delitem__(key)
+                    calls.append(key)
+
+            a = MyDict()
+            for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+                a['x'] = 1
+                self.assertEqual(a['x'], 1)
+                del a['x']
+            self.assertEqual(len(calls),
+                             _testinternalcapi.SPECIALIZATION_THRESHOLD)
+
+        store_subscr_dict_subclass_delitem_override()
+        self.assert_specialized(store_subscr_dict_subclass_delitem_override,
+                                "STORE_SUBSCR_DICT")
+        self.assert_no_opcode(store_subscr_dict_subclass_delitem_override,
+                              "STORE_SUBSCR")
+
+        # Adding __delitem__ to a subclass after specialization keeps the
+        # store specialized (stores still use dict's __setitem__), while
+        # deletes dispatch to the new override.
+        def store_subscr_dict_subclass_mutate_delitem():
+            class MyDict(dict):
+                pass
+
+            a = MyDict()
+            calls = []
+
+            def __delitem__(self, key):
+                calls.append(key)
+                dict.__delitem__(self, key)
+
+            threshold = _testinternalcapi.SPECIALIZATION_THRESHOLD
+            cooldown = _testinternalcapi.SPECIALIZATION_COOLDOWN
+            for i in range(threshold + cooldown):
+                if i == threshold:
+                    self.assert_specialized(
+                        store_subscr_dict_subclass_mutate_delitem,
+                        "STORE_SUBSCR_DICT")
+                    MyDict.__delitem__ = __delitem__
+                a['x'] = i
+            self.assert_specialized(store_subscr_dict_subclass_mutate_delitem,
+                                    "STORE_SUBSCR_DICT")
+            self.assert_no_opcode(store_subscr_dict_subclass_mutate_delitem,
+                                  "STORE_SUBSCR")
+            del a['x']
+            self.assertEqual(calls, ['x'])
+            self.assertNotIn('x', a)
+
+        store_subscr_dict_subclass_mutate_delitem()
+
+        # Adding __setitem__ to a subclass after specialization must
+        # deoptimize the store and call the override.
+        def store_subscr_dict_subclass_mutate_setitem():
+            class MyDict(dict):
+                pass
+
+            a = MyDict()
+
+            def __setitem__(self, key, value):
+                dict.__setitem__(self, key, value * 2)
+
+            threshold = _testinternalcapi.SPECIALIZATION_THRESHOLD
+            cooldown = _testinternalcapi.SPECIALIZATION_COOLDOWN
+            for i in range(threshold + cooldown):
+                if i == threshold:
+                    self.assert_specialized(
+                        store_subscr_dict_subclass_mutate_setitem,
+                        "STORE_SUBSCR_DICT")
+                    MyDict.__setitem__ = __setitem__
+                a['x'] = 21 if i >= threshold else i
+                self.assertEqual(a['x'], 42 if i >= threshold else i)
+            self.assert_no_opcode(store_subscr_dict_subclass_mutate_setitem,
+                                  "STORE_SUBSCR_DICT")
+            self.assert_specialized(store_subscr_dict_subclass_mutate_setitem,
+                                    "STORE_SUBSCR")
+
+            del MyDict.__setitem__
+            a['x'] = 7
+            self.assertEqual(a['x'], 7)
+
+        store_subscr_dict_subclass_mutate_setitem()
 
     @cpython_only
     @requires_specialization

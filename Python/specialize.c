@@ -1634,7 +1634,7 @@ _Py_Specialize_StoreSubscr(_PyStackRef container_st, _PyStackRef sub_st, _Py_COD
         }
     }
     if (container_type->tp_as_mapping != NULL &&
-        container_type->tp_as_mapping->mp_ass_subscript == _PyDict_StoreSubscript)
+        _PyDict_IsStoreSubscriptSlot(container_type->tp_as_mapping->mp_ass_subscript))
     {
         specialize(instr, STORE_SUBSCR_DICT);
         return;
