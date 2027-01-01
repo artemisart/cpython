@@ -23,6 +23,16 @@ extern PyObject* _PyBytes_FromHex(
     PyObject *string,
     int use_bytearray);
 
+/* Slice with step 1 (container[start:stop]) for exact bytes and bytearray
+ * objects, used by the specializing interpreter.  start and stop must each be
+ * Py_None or an exact compact int (see _PySliceIndex_IsCompactOrNone()).
+ * Unlike the generic path, these do not build a slice object. */
+PyAPI_FUNC(PyObject *) _PyBytes_BinarySlice(PyObject *container,
+                                            PyObject *start, PyObject *stop);
+PyAPI_FUNC(PyObject *) _PyByteArray_BinarySlice(PyObject *container,
+                                                PyObject *start,
+                                                PyObject *stop);
+
 // Helper for PyBytes_DecodeEscape that detects invalid escape chars.
 // Export for test_peg_generator.
 PyAPI_FUNC(PyObject*) _PyBytes_DecodeEscape2(const char *, Py_ssize_t,
