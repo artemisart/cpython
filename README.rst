@@ -666,19 +666,23 @@ Fibonacci(30,000), loop                   1.8x       1.6x
 Ints up to 64 bits, with 30-bit digits
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Branch: `claude/project-thread-rtf931`_ (``50fc540``)
+Branch: `claude/project-thread-rtf931`_ (``842146e``)
 
-CPython has fast paths for ints of one digit (30 bits). This branch adds them
-for ints of up to 64 bits and keeps the format of ints:
+CPython has fast paths for ints of one digit (30 bits). This branch makes them
+faster, adds them for ints of up to 64 bits, and keeps the format of ints:
 
 - The operators, ``pow()``, comparisons and conversions compute with one or two
   machine words instead of a loop over the digits.
 - The interpreter's specialized instructions for ``+ - *`` and comparisons
   accept these ints, and a new one handles the other operators.
-- ``str()``, ``int("...")`` and ``sum()`` use faster algorithms, and dicts, sets,
-  sorting, ``in``, ``min()`` and ``max()`` compare ints directly.
+- Results are written into an int that is no longer used, if there is one: a
+  temporary result, or the old value of the variable in ``x = x + 1``.
+  Otherwise the fast paths take a freed int without any function call.
 - Freed ints of up to 64 bits are kept for reuse, with upstream pull request
   `162173`_ by Cody Maloney, included unchanged.
+- ``str()``, ``int("...")``, ``hex()``, ``bin()``, ``math.gcd()``, ``sum()``,
+  ``min()`` and ``max()`` use faster algorithms, and dicts, sets, sorting and
+  ``in`` compare ints directly.
 
 It is measured on x86-64 Linux (Xeon, 2.1 GHz) against two builds of upstream
 ``main`` (``e8b5ab6``), all built like uv's Python: Clang 23, PGO, full LTO and
@@ -690,75 +694,84 @@ below 1x are slower:
 ====================  ======  =======  =======  =======
 Operation             cached  30 bits  60 bits  64 bits
 ====================  ======  =======  =======  =======
-``x + y``             0.97x   0.97x    1.5x     1.1x
-``x - y``             0.92x   1.1x     1.6x     1.2x
-``x * y``             1.0x    1.7x     2.0x     1.9x
-``x // y``            1.1x    1.1x     1.2x     1.1x
-``x % y``             1.2x    1.1x     3.0x     2.6x
-``x / y``             1.1x    1.1x     4.4x     4.4x
-``x & y``             1.1x    1.2x     1.6x     1.4x
-``x | y``             0.98x   1.2x     1.7x     1.4x
-``x ^ y``             0.97x   1.2x     1.8x     1.4x
-``x << 7``            1.2x    1.5x     1.5x     1.3x
-``x >> 7``            1.1x    1.2x     1.5x     1.3x
-``-x``                1.1x    1.1x     1.5x     1.3x
-``x < y``             0.97x   0.99x    1.3x     1.2x
-``x == y``            1.0x    1.0x     1.4x     1.2x
-``x**2``              1.2x    1.4x     2.2x     2.2x
-``pow(x, 65537, y)``  2.1x    3.2x     9.4x     9.8x
-``d[x]``              1.0x    1.4x     1.5x     1.4x
-``x in list``         2.3x    1.8x     1.5x     1.6x
-``sorted(list)``      1.1x    1.0x     1.5x     1.5x
-``sum(list)``         0.97x   0.96x    2.9x     3.2x
-``max(list)``         1.7x    1.4x     1.4x     1.5x
-``hash(x)``           1.1x    1.0x     1.3x     1.2x
-``float(x)``          0.96x   0.96x    2.0x     2.0x
-``str(x)``            1.1x    1.2x     1.6x     1.7x
-``int("...")``        1.1x    1.1x     1.3x     1.3x
-``x.to_bytes(20)``    0.94x   0.91x    0.93x    0.91x
-``array("Q", list)``  0.94x   1.0x     2.5x     2.5x
-``list(array("Q"))``  0.80x   1.0x     0.98x    1.0x
+``x + y``             1.1x    1.2x     1.6x     1.3x
+``z = x + y``         1.1x    1.2x     1.7x     1.4x
+``i += 1``            \       1.2x     1.6x     1.4x
+``x - y``             1.0x    1.1x     1.6x     1.4x
+``x * y``             1.0x    2.2x     1.8x     2.0x
+``x // y``            1.3x    1.3x     1.3x     1.2x
+``x % y``             1.6x    1.5x     3.3x     3.0x
+``x / y``             1.2x    1.3x     3.7x     4.2x
+``divmod(x, y)``      0.99x   1.1x     2.1x     1.9x
+``x & y``             1.2x    1.3x     1.5x     1.3x
+``x | y``             1.2x    1.4x     1.5x     1.5x
+``x ^ y``             1.3x    1.4x     1.7x     1.5x
+``x << 7``            1.6x    2.1x     1.6x     1.6x
+``x >> 7``            1.6x    1.5x     1.6x     1.6x
+``-x``                1.1x    1.0x     1.8x     1.4x
+``x < y``             1.1x    1.1x     1.2x     1.3x
+``x == y``            1.1x    1.1x     1.3x     1.3x
+``x**2``              1.7x    2.2x     2.5x     2.5x
+``pow(x, 65537, y)``  2.1x    3.1x     9.9x     11x
+``d[x]``              0.94x   1.3x     1.4x     1.4x
+``x in list``         2.2x    1.7x     1.4x     1.4x
+``sorted(list)``      1.1x    0.99x    1.3x     1.4x
+``sum(list)``         2.8x    3.2x     9.5x     7.8x
+``max(list)``         7.1x    7.4x     2.0x     1.7x
+``hash(x)``           1.1x    1.1x     1.4x     1.4x
+``float(x)``          1.0x    1.0x     2.3x     2.2x
+``str(x)``            1.1x    1.2x     1.6x     1.8x
+``int("...")``        1.9x    1.9x     2.0x     1.8x
+``hex(x)``            1.1x    1.2x     1.4x     1.4x
+``bin(x)``            1.3x    1.6x     1.8x     1.8x
+``gcd(x, y)``         1.2x    1.3x     1.4x     2.4x
+``x + 1.5``           0.94x   0.95x    2.2x     2.3x
+``x.to_bytes()``      1.1x    1.1x     1.3x     1.2x
+``array("Q", list)``  1.0x    1.0x     2.4x     2.3x
+``list(array("Q"))``  1.3x    1.0x     0.98x    0.96x
 ====================  ======  =======  =======  =======
 
-The average over all 60 or so operations measured is 1.09x for cached ints,
-1.15x at 30 bits, 1.56x at 60 bits, 1.47x at 64 bits, and 1.17x at 150 bits,
-which has no fast path for most operators but gains from the other changes.
+The average over about 100 operations is 1.17x for cached ints, 1.25x at 30
+bits, 1.52x at 60 bits, 1.47x at 64 bits, and 1.13x at 150 bits, which has no
+fast path for most operators but gains from the other changes.
 
-**Small programs** written in Python (1.31x on average):
+**Small programs** written in Python (1.45x on average):
 
 ==========================  =======
 Program                     Speedup
 ==========================  =======
-Euclid's algorithm          1.84x
-Modular power, 61 bits      1.74x
-Random numbers, 31-bit LCG  1.65x
-Bitboards                   1.52x
-CRC-32                      1.45x
-Dictionary with int keys    1.41x
-xorshift64 random numbers   1.41x
-FNV-1a hash                 1.37x
-Timestamps in nanoseconds   1.36x
-SplitMix64 random numbers   1.34x
-Fibonacci up to 90          1.27x
-Collatz sequence            1.10x
-Sum of the digits           1.03x
-Recursive Fibonacci         0.99x
-Float loop                  0.97x
-Prime sieve                 0.96x
+Euclid's algorithm          2.07x
+Modular power, 61 bits      1.99x
+Random numbers, 31-bit LCG  1.74x
+FNV-1a hash                 1.73x
+Bitboards                   1.73x
+SplitMix64 random numbers   1.64x
+xorshift64 random numbers   1.63x
+CRC-32                      1.61x
+Timestamps in nanoseconds   1.46x
+Dictionary with int keys    1.38x
+Fibonacci up to 90          1.30x
+Collatz sequence            1.26x
+Sum of the digits           1.15x
+Recursive Fibonacci         1.03x
+Prime sieve                 1.03x
+Float loop                  1.02x
 ==========================  =======
 
-**pyperformance** (1.14.0) is 1.01x faster on average over 120 benchmarks, in
-two runs. ``crypto_pyaes`` is 1.39x faster, ``deepcopy_memo`` 1.11x,
-``meteor_contest`` 1.08x and ``spectral_norm`` 1.07x. Most of the others change
-by less than the noise.
+**pyperformance** (1.14.0) is 1.01x faster on average over 122 benchmarks.
+``crypto_pyaes`` is 1.3x to 1.6x faster, ``deepcopy_memo`` 1.1x to 1.2x and
+``spectral_norm`` 1.1x. Most of the others change by less than the noise, which
+was high: both builds ran side by side, and benchmarks that changed by more
+than 7% were repeated.
 
-- Slower: ``x - y`` and ``x + y`` on cached ints by 0.2 to 0.5 ns (0.92x to
-  0.97x), ``list(array("Q"))`` with cached ints (0.80x), and
-  ``x.to_bytes(20)`` (0.91x to 0.94x).
-- ``unpack_sequence`` runs at 0.90x and ``coroutines`` at 0.93x in
-  pyperformance. The branch does not change unpacking, and the two identical
-  builds of ``main`` differ by 22% and 9% on these two, so this is probably the
-  code layout.
+- Slower in pyperformance: ``unpack_sequence`` (0.94x). The branch does not
+  change unpacking, so this is probably the code layout.
+- Slower: ``x + 1.5`` with ints of up to 30 bits (0.94x), ``d[x]`` with cached
+  ints (0.94x), ``-x // y`` from 60 bits (0.91x to 0.96x) and
+  ``dict.fromkeys(list)`` from 60 bits (0.91x to 0.97x). The last one executes
+  4% fewer instructions than on ``main``, so this is probably the code layout.
+- Also slower above 64 bits: ``hex(x)``, ``x.to_bytes(20)`` and ``f"{x:,}"``
+  (0.93x at 150 bits).
 - ``sum()`` of ints and floats can give a different last digit when the ints
   add up to more than 63 bits. It then uses the more accurate float summation
   that it already used below 63 bits.
@@ -768,7 +781,7 @@ by less than the noise.
   for ``x / y``, but less for ``+``, ``-`` and ``&`` at 31 to 60 bits, and
   nothing for large ints.
 - Open pull requests `159688`_ and `162173`_ overlap with a part of this.
-- Noise: the two builds of ``main`` differ by more than 5% in 13 of the 295
+- Noise: the two builds of ``main`` differ by more than 5% in 69 of the 526
   int results. ``sorted(list)`` at 30 bits is one of them.
 
 Longer inputs for PGO training
