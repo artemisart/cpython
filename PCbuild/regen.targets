@@ -131,6 +131,7 @@
            Use the x64 JIT and let Windows emulate its generated code. -->
       <JITArgs Condition="$(Platform) == 'x64' or $(Platform) == 'ARM64EC'">x86_64-pc-windows-msvc</JITArgs>
       <JITArgs Condition="$(Configuration) == 'Debug'">$(JITArgs) --debug</JITArgs>
+      <JITArgs Condition="$(BigDigits) != ''">$(JITArgs) --cflags=-DPYLONG_BITS_IN_DIGIT=$(BigDigits)</JITArgs>
     </PropertyGroup>
     <Exec Command='$(PythonForBuild) "$(PySourcePath)Tools\jit\build.py" $(JITArgs) --output-dir "$(GeneratedJitStencilsDir.TrimEnd(`\`))" --pyconfig-dir "$(PySourcePath)PC" --llvm-version="$(LLVM_VERSION)" --llvm-tools-install-dir="$(LLVM_TOOLS_INSTALL_DIR)"'/>
   </Target>

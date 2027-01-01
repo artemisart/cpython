@@ -220,6 +220,25 @@ _PyLong_IsZero(const PyLongObject *op)
     return (op->long_value.lv_tag & SIGN_MASK) == SIGN_ZERO;
 }
 
+#if PYLONG_BITS_IN_DIGIT == 60
+/* Multiply the values of two compact ints.  Return 1 if the product doesn't
+   fit in 64 bits. */
+static inline int
+_PyLong_MulOverflow(int64_t a, int64_t b, int64_t *res)
+{
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
+    int64_t high;
+    *res = _mul128(a, b, &high);
+    return high != (*res >> 63);
+#elif defined(_MSC_VER) && defined(_Py_M_ARM64)
+    *res = (int64_t)((uint64_t)a * (uint64_t)b);
+    return __mulh(a, b) != (*res >> 63);
+#else
+    return __builtin_mul_overflow(a, b, res);
+#endif
+}
+#endif
+
 static inline bool
 _PyLong_IsNegative(const PyLongObject *op)
 {

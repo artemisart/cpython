@@ -38,17 +38,16 @@ extern "C" {
      digit; with the current values this forces PyLong_SHIFT >= 9
 
   The values 15 and 30 should fit all of the above requirements, on any
-  platform.  The value 60 needs 64-bit longs, and 64-bit hashes.
+  platform.  The value 60 needs a 64-bit size_t, and 64-bit hashes.  It has no
+  'twodigits' type, since not all compilers have a 128-bit integer type.
 */
 
 #if PYLONG_BITS_IN_DIGIT == 60
-#if !defined(__SIZEOF_INT128__) || SIZEOF_LONG < 8 || SIZEOF_SIZE_T < 8
-#error "60-bit digits need a 128-bit integer type, and 64-bit long and size_t"
+#if SIZEOF_SIZE_T < 8
+#error "60-bit digits need a 64-bit size_t"
 #endif
 typedef uint64_t digit;
 typedef int64_t sdigit; /* signed variant of digit */
-__extension__ typedef unsigned __int128 twodigits;
-__extension__ typedef __int128 stwodigits; /* signed variant of twodigits */
 #define PyLong_SHIFT    60
 #define _PyLong_DECIMAL_SHIFT   18 /* max(e such that 10**e fits in a digit) */
 #define _PyLong_DECIMAL_BASE    ((digit)1000000000000000000) /* 10 ** DECIMAL_SHIFT */

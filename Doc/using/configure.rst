@@ -245,9 +245,9 @@ General options
    Disable IPv6 support (enabled by default if supported), see the
    :mod:`socket` module.
 
-.. option:: --enable-big-digits=[15|30]
+.. option:: --enable-big-digits=[15|30|60]
 
-   Define the size in bits of Python :class:`int` digits: 15 or 30 bits.
+   Define the size in bits of Python :class:`int` digits: 15, 30 or 60 bits.
 
    By default, the digit size is 30.
 

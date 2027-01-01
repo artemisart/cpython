@@ -400,6 +400,12 @@ Supported flags are:
   and arena allocation uses MEM_LARGE_PAGES with automatic fallback to
   regular pages. Can also be enabled via `--pymalloc-hugepages` flag.
 
+* BigDigits
+  Size in bits of the digits of Python int objects: 15, 30 or 60. The default
+  is 30. Can also be set via the `--enable-big-digits` flag. Extension modules
+  that use the digits must be compiled with the same value of the
+  PYLONG_BITS_IN_DIGIT macro.
+
 
 Static library
 --------------

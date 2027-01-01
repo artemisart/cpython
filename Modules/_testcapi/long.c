@@ -223,12 +223,12 @@ pylongwriter_create(PyObject *module, PyObject *args)
     for (Py_ssize_t i = 0; i < ndigits; i++) {
         PyObject *item = PyList_GET_ITEM(list, i);
 
-        long num = PyLong_AsLong(item);
+        long long num = PyLong_AsLongLong(item);
         if (num == -1 && PyErr_Occurred()) {
             goto error;
         }
 
-        if (num < 0 || num >= (long)PyLong_BASE) {
+        if (num < 0 || num >= (long long)PyLong_BASE) {
             PyErr_SetString(PyExc_ValueError, "digit doesn't fit into digit");
             goto error;
         }

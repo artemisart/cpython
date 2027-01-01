@@ -642,6 +642,17 @@ gen_try_set_executing(PyGenObject *gen)
             ->ob_fval = _dres;                                           \
     } while (0)
 
+// Store left OP right in *result, and return 1 if it overflows. Only the
+// product of two 60-bit digits can overflow.
+#if PYLONG_BITS_IN_DIGIT == 60
+#define _INT_INPLACE_OVERFLOW(left, OP, right, result)                   \
+    ((2 OP 3) == (2 * 3) ? _PyLong_MulOverflow(left, right, result)      \
+                         : (*(result) = (int64_t)(left) OP (right), 0))
+#else
+#define _INT_INPLACE_OVERFLOW(left, OP, right, result)                   \
+    (*(result) = (int64_t)(left) OP (right), 0)
+#endif
+
 // Inplace compact int operation. TARGET is expected to be uniquely
 // referenced at the optimizer level, but at runtime it may be a
 // cached small int singleton. We check _Py_IsImmortal on TARGET
@@ -665,10 +676,11 @@ gen_try_set_executing(PyGenObject *gen)
             (PyLongObject *)PyStackRef_AsPyObjectBorrow(left));          \
         Py_ssize_t right_val = _PyLong_CompactValue(                     \
             (PyLongObject *)PyStackRef_AsPyObjectBorrow(right));         \
-        stwodigits result = (stwodigits)left_val OP right_val;           \
-        if (!_PY_IS_SMALL_INT(result)                                    \
-            && ((twodigits)result + PyLong_MASK                          \
-                < (twodigits)PyLong_MASK + PyLong_BASE))                 \
+        int64_t result;                                                  \
+        if (!_INT_INPLACE_OVERFLOW(left_val, OP, right_val, &result)     \
+            && !_PY_IS_SMALL_INT(result)                                 \
+            && ((uint64_t)result + PyLong_MASK                           \
+                < (uint64_t)PyLong_MASK + PyLong_BASE))                  \
         {                                                                \
             _PyLong_SetSignAndDigitCount(                                \
                 (PyLongObject *)target_o, result < 0 ? -1 : 1, 1);       \
