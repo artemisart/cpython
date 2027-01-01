@@ -217,7 +217,7 @@
                 assert(PyLong_CheckExact(left_o));
                 assert(PyLong_CheckExact(right_o));
                 STAT_INC(BINARY_OP, hit);
-                res = _PyExactLong_Add(left, right);
+                res = _PyExactLong_Add(left, right, STORE_INSTR, &GETLOCAL(0));
                 if (PyStackRef_IsNull(res)) {
                     UPDATE_MISS_STATS(BINARY_OP);
                     assert(_PyOpcode_Deopt[opcode] == (BINARY_OP));
@@ -453,12 +453,17 @@
                 STAT_INC(BINARY_OP, hit);
                 _PyFrame_SetStackPointer(frame, stack_pointer);
                 _PyFrame_StackPointerValidate(frame);
-                PyObject *res_o = _PyLong_BinaryOps[oparg](left_o, right_o);
+                _PyStackRef res_ref = _PyLong_ExactBinaryOps[oparg](
+                    left, right, STORE_INSTR, &GETLOCAL(0));
                 _PyFrame_StackPointerInvalidate(frame);
-                if (res_o == NULL) {
+                if (PyStackRef_IsNull(res_ref)) {
+                    assert(stack_pointer == _PyFrame_GetStackPointer(frame));
+                    _PyFrame_StackPointerValidate(frame);
+                    _PyLong_EnsureMemoryError();
+                    _PyFrame_StackPointerInvalidate(frame);
                     JUMP_TO_LABEL(error);
                 }
-                res = PyStackRef_FromPyObjectSteal(res_o);
+                res = res_ref;
                 l = left;
                 r = right;
             }
@@ -686,7 +691,7 @@
                 assert(PyLong_CheckExact(left_o));
                 assert(PyLong_CheckExact(right_o));
                 STAT_INC(BINARY_OP, hit);
-                res = _PyExactLong_Multiply(left, right);
+                res = _PyExactLong_Multiply(left, right, STORE_INSTR, &GETLOCAL(0));
                 if (PyStackRef_IsNull(res)) {
                     UPDATE_MISS_STATS(BINARY_OP);
                     assert(_PyOpcode_Deopt[opcode] == (BINARY_OP));
@@ -1457,7 +1462,7 @@
                 assert(PyLong_CheckExact(left_o));
                 assert(PyLong_CheckExact(right_o));
                 STAT_INC(BINARY_OP, hit);
-                res = _PyExactLong_Subtract(left, right);
+                res = _PyExactLong_Subtract(left, right, STORE_INSTR, &GETLOCAL(0));
                 if (PyStackRef_IsNull(res)) {
                     UPDATE_MISS_STATS(BINARY_OP);
                     assert(_PyOpcode_Deopt[opcode] == (BINARY_OP));
@@ -6680,11 +6685,17 @@
                 long value = r->start;
                 r->start = value + r->step;
                 r->len--;
-                PyObject *res = PyLong_FromLong(value);
-                if (res == NULL) {
+                next = _PyExactLong_FromLong(value, STORE_INSTR, &GETLOCAL(0));
+                if (PyStackRef_IsNull(next)) {
+                    stack_pointer[0] = next;
+                    stack_pointer += 1;
+                    ASSERT_WITHIN_STACK_BOUNDS(__FILE__, __LINE__);
+                    _PyFrame_SetStackPointer(frame, stack_pointer);
+                    _PyFrame_StackPointerValidate(frame);
+                    PyErr_NoMemory();
+                    _PyFrame_StackPointerInvalidate(frame);
                     JUMP_TO_LABEL(error);
                 }
-                next = PyStackRef_FromPyObjectSteal(res);
             }
             stack_pointer[0] = next;
             stack_pointer += 1;
@@ -13323,14 +13334,30 @@
             // _UNARY_INVERT
             {
                 value = stack_pointer[-1];
-                _PyFrame_SetStackPointer(frame, stack_pointer);
-                _PyFrame_StackPointerValidate(frame);
-                PyObject *res_o = PyNumber_Invert(PyStackRef_AsPyObjectBorrow(value));
-                _PyFrame_StackPointerInvalidate(frame);
-                if (res_o == NULL) {
+                PyObject *value_o = PyStackRef_AsPyObjectBorrow(value);
+                _PyStackRef res_ref;
+                if (PyLong_CheckExact(value_o)) {
+                    _PyFrame_SetStackPointer(frame, stack_pointer);
+                    _PyFrame_StackPointerValidate(frame);
+                    res_ref = _PyExactLong_Invert(value, STORE_INSTR, &GETLOCAL(0));
+                    _PyFrame_StackPointerInvalidate(frame);
+                }
+                else {
+                    _PyFrame_SetStackPointer(frame, stack_pointer);
+                    _PyFrame_StackPointerValidate(frame);
+                    PyObject *res_o = PyNumber_Invert(value_o);
+                    _PyFrame_StackPointerInvalidate(frame);
+                    res_ref = res_o == NULL ? PyStackRef_NULL
+                : PyStackRef_FromPyObjectSteal(res_o);
+                }
+                if (PyStackRef_IsNull(res_ref)) {
+                    assert(stack_pointer == _PyFrame_GetStackPointer(frame));
+                    _PyFrame_StackPointerValidate(frame);
+                    _PyLong_EnsureMemoryError();
+                    _PyFrame_StackPointerInvalidate(frame);
                     JUMP_TO_LABEL(error);
                 }
-                res = PyStackRef_FromPyObjectSteal(res_o);
+                res = res_ref;
                 v = value;
             }
             // _POP_TOP
@@ -13359,14 +13386,30 @@
             // _UNARY_NEGATIVE
             {
                 value = stack_pointer[-1];
-                _PyFrame_SetStackPointer(frame, stack_pointer);
-                _PyFrame_StackPointerValidate(frame);
-                PyObject *res_o = PyNumber_Negative(PyStackRef_AsPyObjectBorrow(value));
-                _PyFrame_StackPointerInvalidate(frame);
-                if (res_o == NULL) {
+                PyObject *value_o = PyStackRef_AsPyObjectBorrow(value);
+                _PyStackRef res_ref;
+                if (PyLong_CheckExact(value_o)) {
+                    _PyFrame_SetStackPointer(frame, stack_pointer);
+                    _PyFrame_StackPointerValidate(frame);
+                    res_ref = _PyExactLong_Negative(value, STORE_INSTR, &GETLOCAL(0));
+                    _PyFrame_StackPointerInvalidate(frame);
+                }
+                else {
+                    _PyFrame_SetStackPointer(frame, stack_pointer);
+                    _PyFrame_StackPointerValidate(frame);
+                    PyObject *res_o = PyNumber_Negative(value_o);
+                    _PyFrame_StackPointerInvalidate(frame);
+                    res_ref = res_o == NULL ? PyStackRef_NULL
+                : PyStackRef_FromPyObjectSteal(res_o);
+                }
+                if (PyStackRef_IsNull(res_ref)) {
+                    assert(stack_pointer == _PyFrame_GetStackPointer(frame));
+                    _PyFrame_StackPointerValidate(frame);
+                    _PyLong_EnsureMemoryError();
+                    _PyFrame_StackPointerInvalidate(frame);
                     JUMP_TO_LABEL(error);
                 }
-                res = PyStackRef_FromPyObjectSteal(res_o);
+                res = res_ref;
                 v = value;
             }
             // _POP_TOP

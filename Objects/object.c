@@ -3448,11 +3448,15 @@ _Py_Dealloc(PyObject *op)
 #if !defined(Py_DEBUG) && !defined(Py_TRACE_REFS)
     // gh-130706: Avoid unnecessary register spills for non-GC objects.
     PyTypeObject *type = Py_TYPE(op);
-    if (_PyRuntime.ref_tracer.tracer_func == NULL
-        && !(type->tp_flags & Py_TPFLAGS_HAVE_GC))
-    {
-        type->tp_dealloc(op);
-        return;
+    if (_PyRuntime.ref_tracer.tracer_func == NULL) {
+        if (type == &PyLong_Type) {
+            _PyLong_ExactDealloc(op);
+            return;
+        }
+        if (!(type->tp_flags & Py_TPFLAGS_HAVE_GC)) {
+            type->tp_dealloc(op);
+            return;
+        }
     }
 #endif
     // GC objects (trashcan), reftracer set, or debug builds.

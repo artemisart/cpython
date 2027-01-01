@@ -1518,7 +1518,11 @@ class TestSpecializer(TestBase):
         binary_op_int_non_compact()
         self.assert_specialized(binary_op_int_non_compact, "BINARY_OP_ADD_INT")
         self.assert_specialized(binary_op_int_non_compact, "BINARY_OP_SUBTRACT_INT")
-        self.assert_specialized(binary_op_int_non_compact, "BINARY_OP_MULTIPLY_INT")
+        # BINARY_OP_MULTIPLY_INT needs a type of 128 bits for these operands.
+        opnames = {instruction.opname for instruction in
+                   dis.get_instructions(binary_op_int_non_compact, adaptive=True)}
+        self.assertTrue(
+            opnames & {"BINARY_OP_MULTIPLY_INT", "BINARY_OP_EXTEND_INT"}, opnames)
         self.assert_no_opcode(binary_op_int_non_compact, "BINARY_OP")
 
         def binary_op_int_too_large():
@@ -1528,8 +1532,9 @@ class TestSpecializer(TestBase):
                 self.assertEqual((a * b) - a, 0)
 
         binary_op_int_too_large()
-        self.assert_no_opcode(binary_op_int_too_large, "BINARY_OP_ADD_INT")
-        self.assert_no_opcode(binary_op_int_too_large, "BINARY_OP_SUBTRACT_INT")
+        self.assert_specialized(binary_op_int_too_large, "BINARY_OP_ADD_INT")
+        self.assert_specialized(binary_op_int_too_large, "BINARY_OP_SUBTRACT_INT")
+        self.assert_specialized(binary_op_int_too_large, "BINARY_OP_EXTEND_INT")
         self.assert_no_opcode(binary_op_int_too_large, "BINARY_OP_MULTIPLY_INT")
 
         def binary_op_add_unicode():
@@ -1604,6 +1609,37 @@ class TestSpecializer(TestBase):
         binary_op_add_extend_sequences()
         self.assert_specialized(binary_op_add_extend_sequences, "BINARY_OP_EXTEND")
         self.assert_no_opcode(binary_op_add_extend_sequences, "BINARY_OP")
+
+        def binary_op_large_int_and_float():
+            for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+                a, b = 2**60 + 1, 0.5       # 2**60 + 1 is rounded to 2**60
+                self.assertEqual(a + b, 2.0**60)
+                self.assertEqual(b + a, 2.0**60)
+                self.assertEqual(a - b, 2.0**60)
+                self.assertEqual(b - a, -2.0**60)
+                self.assertEqual(a * b, 2.0**59)
+                self.assertEqual(b * a, 2.0**59)
+                self.assertEqual(a / b, 2.0**61)
+                self.assertEqual(b / a, 2.0**-61)
+                a = -2**1000
+                self.assertEqual(a + b, -2.0**1000)
+                self.assertEqual(b * a, -2.0**999)
+
+        binary_op_large_int_and_float()
+        self.assert_specialized(binary_op_large_int_and_float, "BINARY_OP_EXTEND")
+        self.assert_no_opcode(binary_op_large_int_and_float, "BINARY_OP")
+
+        def binary_op_int_too_large_for_float():
+            def add(a, b):
+                return a + b
+            for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+                self.assertEqual(add(2**1000, 1.0), 2.0**1000)
+            for a, b in [(2**1024, 1.0), (1.0, -2**1024), (2**1024 - 1, 0.0)]:
+                with self.assertRaises(OverflowError):
+                    add(a, b)
+            self.assertEqual(add(2**1023, 1.0), 2.0**1023)
+
+        binary_op_int_too_large_for_float()
 
         def binary_op_zero_division():
             def compactlong_lhs(arg):

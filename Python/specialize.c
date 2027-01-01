@@ -24,6 +24,7 @@
 #include "pycore_runtime.h"       // _Py_ID()
 #include "pycore_unicodeobject.h" // _PyUnicodeASCIIIter_Type
 
+#include <float.h>                // DBL_MAX_EXP
 #include <stdlib.h> // rand()
 
 /* For guidance on adding or extending families of instructions see
@@ -2237,6 +2238,79 @@ LONG_FLOAT_ACTION(compactlong_float_multiply, *)
 LONG_FLOAT_ACTION(compactlong_float_true_div, /)
 #undef LONG_FLOAT_ACTION
 
+/* float-long and long-float, for ints of any size that a float can hold, maybe
+   rounded.  They are separate to keep the code above simple, because most ints
+   are compact. */
+
+static inline int
+is_int_in_float_range(PyObject *op)
+{
+    return PyLong_CheckExact(op)
+           && (_PyLong_DigitCount((PyLongObject *)op)
+               <= (DBL_MAX_EXP - 1) / PyLong_SHIFT);
+}
+
+static inline int
+float_long_guard(PyObject *lhs, PyObject *rhs)
+{
+    return (
+        PyFloat_CheckExact(lhs) &&
+        !isnan(PyFloat_AS_DOUBLE(lhs)) &&
+        is_int_in_float_range(rhs)
+    );
+}
+
+static inline int
+nonzero_float_long_guard(PyObject *lhs, PyObject *rhs)
+{
+    return (
+        float_long_guard(lhs, rhs) && !_PyLong_IsZero((PyLongObject*)rhs)
+    );
+}
+
+static inline int
+long_float_guard(PyObject *lhs, PyObject *rhs)
+{
+    return (
+        is_int_in_float_range(lhs) &&
+        PyFloat_CheckExact(rhs) &&
+        !isnan(PyFloat_AS_DOUBLE(rhs))
+    );
+}
+
+static inline int
+nonzero_long_float_guard(PyObject *lhs, PyObject *rhs)
+{
+    return (
+        long_float_guard(lhs, rhs) && PyFloat_AS_DOUBLE(rhs) != 0.0
+    );
+}
+
+static inline double
+float_or_long_as_double(PyObject *op)
+{
+    if (PyFloat_CheckExact(op)) {
+        return PyFloat_AS_DOUBLE(op);
+    }
+    double x = PyLong_AsDouble(op);
+    assert(x != -1.0 || !PyErr_Occurred());
+    return x;
+}
+
+#define MIXED_ACTION(NAME, OP) \
+    static PyObject * \
+    (NAME)(PyObject *lhs, PyObject *rhs) \
+    { \
+        double lhs_val = float_or_long_as_double(lhs); \
+        double rhs_val = float_or_long_as_double(rhs); \
+        return PyFloat_FromDouble(lhs_val OP rhs_val); \
+    }
+MIXED_ACTION(mixed_add, +)
+MIXED_ACTION(mixed_subtract, -)
+MIXED_ACTION(mixed_multiply, *)
+MIXED_ACTION(mixed_true_div, /)
+#undef MIXED_ACTION
+
 static _PyBinaryOpSpecializationDescr binaryop_extend_descrs[] = {
     /* float-long arithmetic: guards also check NaN and compactness. */
     {NB_ADD, float_compactlong_guard, float_compactlong_add, &PyFloat_Type, 1, NULL, NULL},
@@ -2257,6 +2331,24 @@ static _PyBinaryOpSpecializationDescr binaryop_extend_descrs[] = {
     {NB_INPLACE_SUBTRACT, compactlong_float_guard, compactlong_float_subtract, &PyFloat_Type, 1, NULL, NULL},
     {NB_INPLACE_TRUE_DIVIDE, nonzero_compactlong_float_guard, compactlong_float_true_div, &PyFloat_Type, 1, NULL, NULL},
     {NB_INPLACE_MULTIPLY, compactlong_float_guard, compactlong_float_multiply, &PyFloat_Type, 1, NULL, NULL},
+
+    /* ints that are not compact, or not always. */
+    {NB_ADD, float_long_guard, mixed_add, &PyFloat_Type, 1, NULL, NULL},
+    {NB_SUBTRACT, float_long_guard, mixed_subtract, &PyFloat_Type, 1, NULL, NULL},
+    {NB_TRUE_DIVIDE, nonzero_float_long_guard, mixed_true_div, &PyFloat_Type, 1, NULL, NULL},
+    {NB_MULTIPLY, float_long_guard, mixed_multiply, &PyFloat_Type, 1, NULL, NULL},
+    {NB_INPLACE_ADD, float_long_guard, mixed_add, &PyFloat_Type, 1, NULL, NULL},
+    {NB_INPLACE_SUBTRACT, float_long_guard, mixed_subtract, &PyFloat_Type, 1, NULL, NULL},
+    {NB_INPLACE_TRUE_DIVIDE, nonzero_float_long_guard, mixed_true_div, &PyFloat_Type, 1, NULL, NULL},
+    {NB_INPLACE_MULTIPLY, float_long_guard, mixed_multiply, &PyFloat_Type, 1, NULL, NULL},
+    {NB_ADD, long_float_guard, mixed_add, &PyFloat_Type, 1, NULL, NULL},
+    {NB_SUBTRACT, long_float_guard, mixed_subtract, &PyFloat_Type, 1, NULL, NULL},
+    {NB_TRUE_DIVIDE, nonzero_long_float_guard, mixed_true_div, &PyFloat_Type, 1, NULL, NULL},
+    {NB_MULTIPLY, long_float_guard, mixed_multiply, &PyFloat_Type, 1, NULL, NULL},
+    {NB_INPLACE_ADD, long_float_guard, mixed_add, &PyFloat_Type, 1, NULL, NULL},
+    {NB_INPLACE_SUBTRACT, long_float_guard, mixed_subtract, &PyFloat_Type, 1, NULL, NULL},
+    {NB_INPLACE_TRUE_DIVIDE, nonzero_long_float_guard, mixed_true_div, &PyFloat_Type, 1, NULL, NULL},
+    {NB_INPLACE_MULTIPLY, long_float_guard, mixed_multiply, &PyFloat_Type, 1, NULL, NULL},
 
     /* list-list concatenation: _PyList_Concat always allocates a new list */
     {NB_ADD, NULL, _PyList_Concat, &PyList_Type, 1, &PyList_Type, &PyList_Type},
@@ -2347,7 +2439,7 @@ _Py_Specialize_BinaryOp(_PyStackRef lhs_st, _PyStackRef rhs_st, _Py_CODEUNIT *in
                 specialize(instr, BINARY_OP_ADD_UNICODE);
                 return;
             }
-            if (_PyLong_BothAreExactAndSmall(lhs, rhs)) {
+            if (PyLong_CheckExact(lhs)) {
                 specialize(instr, BINARY_OP_ADD_INT);
                 return;
             }
@@ -2361,7 +2453,7 @@ _Py_Specialize_BinaryOp(_PyStackRef lhs_st, _PyStackRef rhs_st, _Py_CODEUNIT *in
             if (!Py_IS_TYPE(lhs, Py_TYPE(rhs))) {
                 break;
             }
-            if (_PyLong_BothAreExactAndSmall(lhs, rhs)) {
+            if (PyLong_CheckExact(lhs) && _PyExactLong_CanMultiply(lhs, rhs)) {
                 specialize(instr, BINARY_OP_MULTIPLY_INT);
                 return;
             }
@@ -2375,7 +2467,7 @@ _Py_Specialize_BinaryOp(_PyStackRef lhs_st, _PyStackRef rhs_st, _Py_CODEUNIT *in
             if (!Py_IS_TYPE(lhs, Py_TYPE(rhs))) {
                 break;
             }
-            if (_PyLong_BothAreExactAndSmall(lhs, rhs)) {
+            if (PyLong_CheckExact(lhs)) {
                 specialize(instr, BINARY_OP_SUBTRACT_INT);
                 return;
             }
@@ -2439,7 +2531,7 @@ _Py_Specialize_BinaryOp(_PyStackRef lhs_st, _PyStackRef rhs_st, _Py_CODEUNIT *in
     }
 
     if (PyLong_CheckExact(lhs) && PyLong_CheckExact(rhs) &&
-        _PyLong_BinaryOps[oparg] != NULL)
+        _PyLong_ExactBinaryOps[oparg] != NULL)
     {
         specialize(instr, BINARY_OP_EXTEND_INT);
         return;

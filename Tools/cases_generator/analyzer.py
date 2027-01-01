@@ -615,6 +615,7 @@ NON_ESCAPING_FUNCTIONS = (
     "_PyLong_IsZero",
     "_PyLong_BothAreCompact",
     "_PyExactLong_Add",
+    "_PyExactLong_FromLong",
     "_PyExactLong_Multiply",
     "_PyExactLong_Subtract",
     "_PyLong_ExactCompare",

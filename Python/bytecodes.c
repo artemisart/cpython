@@ -453,11 +453,21 @@ dummy_func(
         macro(UNARY_NEGATIVE) = _UNARY_NEGATIVE + POP_TOP;
 
         op(_UNARY_NEGATIVE, (value -- res, v)) {
-            PyObject *res_o = PyNumber_Negative(PyStackRef_AsPyObjectBorrow(value));
-            if (res_o == NULL) {
+            PyObject *value_o = PyStackRef_AsPyObjectBorrow(value);
+            _PyStackRef res_ref;
+            if (PyLong_CheckExact(value_o)) {
+                res_ref = _PyExactLong_Negative(value, STORE_INSTR, &GETLOCAL(0));
+            }
+            else {
+                PyObject *res_o = PyNumber_Negative(value_o);
+                res_ref = res_o == NULL ? PyStackRef_NULL
+                                        : PyStackRef_FromPyObjectSteal(res_o);
+            }
+            if (PyStackRef_IsNull(res_ref)) {
+                _PyLong_EnsureMemoryError();
                 ERROR_NO_POP();
             }
-            res = PyStackRef_FromPyObjectSteal(res_o);
+            res = res_ref;
             v = value;
             DEAD(value);
         }
@@ -606,11 +616,21 @@ dummy_func(
         macro(UNARY_INVERT) = _UNARY_INVERT + POP_TOP;
 
         op(_UNARY_INVERT, (value -- res, v)) {
-            PyObject *res_o = PyNumber_Invert(PyStackRef_AsPyObjectBorrow(value));
-            if (res_o == NULL) {
+            PyObject *value_o = PyStackRef_AsPyObjectBorrow(value);
+            _PyStackRef res_ref;
+            if (PyLong_CheckExact(value_o)) {
+                res_ref = _PyExactLong_Invert(value, STORE_INSTR, &GETLOCAL(0));
+            }
+            else {
+                PyObject *res_o = PyNumber_Invert(value_o);
+                res_ref = res_o == NULL ? PyStackRef_NULL
+                                        : PyStackRef_FromPyObjectSteal(res_o);
+            }
+            if (PyStackRef_IsNull(res_ref)) {
+                _PyLong_EnsureMemoryError();
                 ERROR_NO_POP();
             }
-            res = PyStackRef_FromPyObjectSteal(res_o);
+            res = res_ref;
             v = value;
             DEAD(value);
         }
@@ -674,7 +694,7 @@ dummy_func(
             assert(PyLong_CheckExact(right_o));
 
             STAT_INC(BINARY_OP, hit);
-            res = _PyExactLong_Multiply(left, right);
+            res = _PyExactLong_Multiply(left, right, STORE_INSTR, &GETLOCAL(0));
             EXIT_IF(PyStackRef_IsNull(res));
             l = left;
             r = right;
@@ -688,7 +708,7 @@ dummy_func(
             assert(PyLong_CheckExact(right_o));
 
             STAT_INC(BINARY_OP, hit);
-            res = _PyExactLong_Add(left, right);
+            res = _PyExactLong_Add(left, right, STORE_INSTR, &GETLOCAL(0));
             EXIT_IF(PyStackRef_IsNull(res));
             l = left;
             r = right;
@@ -702,7 +722,7 @@ dummy_func(
             assert(PyLong_CheckExact(right_o));
 
             STAT_INC(BINARY_OP, hit);
-            res = _PyExactLong_Subtract(left, right);
+            res = _PyExactLong_Subtract(left, right, STORE_INSTR, &GETLOCAL(0));
             EXIT_IF(PyStackRef_IsNull(res));
             l = left;
             r = right;
@@ -1084,11 +1104,13 @@ dummy_func(
             assert(PyLong_CheckExact(right_o));
             assert(INLINE_CACHE_ENTRIES_BINARY_OP == 5);
             STAT_INC(BINARY_OP, hit);
-            PyObject *res_o = _PyLong_BinaryOps[oparg](left_o, right_o);
-            if (res_o == NULL) {
+            _PyStackRef res_ref = _PyLong_ExactBinaryOps[oparg](
+                left, right, STORE_INSTR, &GETLOCAL(0));
+            if (PyStackRef_IsNull(res_ref)) {
+                _PyLong_EnsureMemoryError();
                 ERROR_NO_POP();
             }
-            res = PyStackRef_FromPyObjectSteal(res_o);
+            res = res_ref;
             l = left;
             r = right;
             DEAD(left);
@@ -4102,9 +4124,11 @@ dummy_func(
             long value = r->start;
             r->start = value + r->step;
             r->len--;
-            PyObject *res = PyLong_FromLong(value);
-            ERROR_IF(res == NULL);
-            next = PyStackRef_FromPyObjectSteal(res);
+            next = _PyExactLong_FromLong(value, STORE_INSTR, &GETLOCAL(0));
+            if (PyStackRef_IsNull(next)) {
+                PyErr_NoMemory();
+                ERROR_NO_POP();
+            }
         }
 
         macro(FOR_ITER_RANGE) =

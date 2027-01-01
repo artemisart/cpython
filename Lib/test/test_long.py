@@ -3,9 +3,11 @@ from test import support
 
 import sys
 
-import random
-import math
 import array
+import dis
+import math
+import operator
+import random
 
 # SHIFT should match the value in longintrepr.h for best testing.
 SHIFT = sys.int_info.bits_per_digit
@@ -1351,6 +1353,265 @@ class LongTest(unittest.TestCase):
             for _ in range(100):   # specialize the code of check()
                 check((1 << bits) - 1, 12345 << SHIFT >> 7)
             check(-1 << bits, 1)
+
+    @support.skip_if_pgo_task
+    def test_replaced_values_do_not_change(self):
+        # The interpreter can store a result in the old value of the local
+        # variable that it is assigned to.  This must not change ints which are
+        # still in use, or operands that are still needed.
+        template = """
+def replace(x, y):
+    results = []
+    z = x + y
+    z = x {op} y; results.append(z + 0)     # not used by the operation
+    z = z {op} y; results.append(z + 0)     # left operand
+    z = x + 0
+    z = y {op} z; results.append(z + 0)     # right operand
+    z = y + 0
+    z = z {op} z; results.append(z + 0)     # both
+    z {op}= y; results.append(z + 0)
+    z = x + 0
+    other = z                               # in another variable
+    z = z {op} y; results += [z, other]
+    z = x + 0
+    items = [z]                             # in a container
+    z = z {op} y; results += [z, items[0]]
+    z = x + 0
+    generator = (z for z in [z])            # in another frame
+    z = z {op} y; results += [z, next(generator)]
+    z = x + 0
+    z, other = z {op} y, z; results += [z, other]
+    z = x + 0
+    other, z = z, z {op} y; results += [z, other]
+    z = x + 0
+    def inner(z):
+        z = z {op} y
+        return z
+    results += [inner(z), z, inner(z + 0)]
+    z = x + 0
+    try:
+        z = z // (y - y)
+    except ZeroDivisionError:
+        results.append(z)
+    return results
+"""
+        def expected(x, y, func):
+            z = func(x, y)
+            return [z, func(z, y), func(y, x), w := func(y, y), func(w, y),
+                    z, x, z, x, z, x, z, x, z, x, z, x, z, x]
+
+        sizes = [3, SHIFT - 2, SHIFT, SHIFT + 1, 2*SHIFT - 2, 2*SHIFT + 1, 64,
+                 3*SHIFT, 7*SHIFT]
+        for op, func in [
+            ('+', operator.add), ('-', operator.sub), ('*', operator.mul),
+            ('&', operator.and_), ('|', operator.or_), ('^', operator.xor),
+            ('//', operator.floordiv), ('%', operator.mod),
+            ('<<', operator.lshift), ('>>', operator.rshift),
+            ('**', operator.pow),
+        ]:
+            small = op in ('<<', '>>', '**')
+            namespace = {}
+            exec(template.format(op=op), namespace)
+            replace = namespace['replace']
+            for bits in sizes * 3:
+                x = random.getrandbits(bits) + 2000
+                y = 3 if small else random.getrandbits(bits) + 1
+                if op in ('//', '%') and bits > 5:
+                    y >>= 5
+                    y += 1
+                for sign in (1, -1):
+                    with self.subTest(op=op, x=x * sign, y=y):
+                        if small:
+                            # y {op} z: don't create a huge result
+                            x = x % 50 + 3
+                            if op == '**':
+                                sign = 1
+                        if op in ('<<', '>>') and sign < 0:
+                            continue
+                        for _ in range(20):     # specialize
+                            result = replace(x * sign, y)
+                        self.assertEqual(result, expected(x * sign, y, func))
+
+    def test_replaced_values_of_unary_operators(self):
+        def replace(x):
+            z = x + 0
+            z = -z
+            results = [z + 0]
+            z = ~z
+            results.append(z + 0)
+            other = z
+            z = -z
+            results += [z, other]
+            other = z
+            z = ~z
+            return results + [z, other]
+
+        for bits in (3, SHIFT - 1, SHIFT, SHIFT + 1, 2*SHIFT, 64, 7*SHIFT):
+            for x in ((1 << bits) + 2000, -(1 << bits) - 2000):
+                for _ in range(20):
+                    result = replace(x)
+                neg, inv = 0 - x, x - 1
+                self.assertEqual(result, [neg, inv, 0 - inv, inv, inv - 1, 0 - inv])
+
+    def test_replaced_values_of_range(self):
+        for start in (0, 2000, BASE - 20, -BASE - 20, -3000, BASE**2 - 20):
+            ints = []
+            previous = None
+            for i in range(start, start + 40):
+                if previous is not None:
+                    self.assertEqual(previous, i - 1)
+                if i % 3 == 0:
+                    ints.append(i)
+                previous = i
+            self.assertEqual(ints, [x for x in range(start, start + 40) if x % 3 == 0])
+            for i in range(start, start + 40):
+                ints.append(i)
+                i = i * 2 + 1
+                i -= 1
+                ints.append(i)
+            self.assertEqual(sum(ints[-80::2]) * 2, sum(ints[-79::2]))
+
+    @support.cpython_only
+    def test_replaced_values_while_tracing(self):
+        # A trace function can see the old value before the new one is stored.
+        def func(x):
+            z = x + 0
+            for _ in range(5):
+                z = z + x
+                z += 1
+                z = x - z
+                z = z * 3 ^ x
+            return z
+
+        def expected(x):
+            z = x
+            values = [z]
+            for _ in range(5):
+                values.append(operator.add(values[-1], x))
+                values.append(operator.add(values[-1], 1))
+                values.append(operator.sub(x, values[-1]))
+                values.append(operator.xor(operator.mul(values[-1], 3), x))
+            return values
+
+        store = {instr.offset for instr in dis.get_instructions(func)
+                 if instr.opname.startswith('STORE_FAST') and instr.argval == 'z'}
+        seen = []
+        def trace(frame, event, arg):
+            if frame.f_code is not func.__code__:
+                return None
+            frame.f_trace_opcodes = True
+            if event == 'opcode' and frame.f_lasti in store:
+                seen.append(frame.f_locals.get('z'))
+            return trace
+
+        for x in (2000, BASE - 1, BASE + 5, 2**64 - 3):
+            for _ in range(20):
+                self.assertEqual(func(x), expected(x)[-1])
+            seen.clear()
+            old_trace = sys.gettrace()
+            sys.settrace(trace)
+            try:
+                result = func(x)
+            finally:
+                sys.settrace(old_trace)
+            self.assertEqual(result, expected(x)[-1])
+            self.assertEqual(seen, [None] + expected(x)[:-1])
+
+    def test_short_strings(self):
+        for base in range(2, 37):
+            digits = '0123456789abcdefghijklmnopqrstuvwxyz'[:base]
+            for length in (1, 2, 5, 15, 16, 17, 19, 20, 21, 32, 64, 65):
+                for string in (digits[-1] * length, digits[1] + '0' * (length - 1),
+                               '0' * length, '0' + digits[1] * length):
+                    value = 0
+                    for c in string:
+                        value = value * base + digits.index(c)
+                    with self.subTest(base=base, string=string):
+                        self.assertEqual(int(string, base), value)
+                        self.assertEqual(int(string.upper(), base), value)
+                        self.assertEqual(int('-' + string, base), -value)
+                        self.assertEqual(int('+' + string, base), value)
+                        self.assertEqual(int(f' {string}\n', base), value)
+                        if length > 2:
+                            string = string[:2] + '_' + string[2:]
+                            self.assertEqual(int(string, base), value)
+        for prefix, base in (('0b', 2), ('0o', 8), ('0x', 16)):
+            for bits in (1, 3, 30, 63, 64, 65):
+                x = (1 << bits) - 1
+                digits = ''
+                while x:
+                    digits = '0123456789abcdef'[x % base] + digits
+                    x //= base
+                for string in (prefix + digits, prefix.upper() + digits,
+                               prefix + digits.upper(), prefix + '_' + digits,
+                               prefix + '0' + digits):
+                    with self.subTest(string=string):
+                        for base_arg in (base, 0):
+                            self.assertEqual(int(string, base_arg), 2**bits - 1)
+                            self.assertEqual(int('-' + string, base_arg), 1 - 2**bits)
+                            self.assertEqual(int('+' + string, base_arg), 2**bits - 1)
+                        self.assertRaises(ValueError, int, string, 10)
+            for string in (prefix, '-' + prefix, prefix + '_', prefix + prefix + '1',
+                           prefix + '-1', prefix + 'g'):
+                with self.subTest(string=string):
+                    self.assertRaises(ValueError, int, string, base)
+                    self.assertRaises(ValueError, int, string, 0)
+        self.assertEqual(int('0', 0), 0)
+        self.assertEqual(int('-00', 0), 0)
+        self.assertEqual(int('12', 0), 12)
+        self.assertEqual(int('-12', 0), -12)
+        self.assertRaises(ValueError, int, '012', 0)
+        self.assertRaises(ValueError, int, '-012', 0)
+        self.assertRaises(ValueError, int, '', 0)
+        for x in (2**64 - 1, 2**64, 2**64 + 1, 2**64 + 9, 10**19 - 1, 10**19,
+                  10**20 - 1, 10**20, 2 * 10**19, 18446744073709551620):
+            # Don't use str() to check int().
+            string = ''.join(reversed([chr(48 + x // 10**i % 10)
+                                       for i in range(20 + (x >= 10**20))]))
+            self.assertEqual(int(string), x)
+            self.assertEqual(int('-' + string), -x)
+        for string, base in [('', 10), ('-', 10), ('--1', 10), ('-+1', 10), ('1-', 10),
+                             ('12a', 10), ('1 2', 10), ('1_', 10), ('_1', 10),
+                             ('12', 2), ('9', 8), ('g', 16), ('1\0', 10),
+                             ('\0', 10), ('1.0', 10), ('- 1', 10)]:
+            with self.subTest(base=base, string=string):
+                with self.assertRaises(ValueError) as cm:
+                    int(string, base)
+                self.assertIn(f'with base {base}: {string!r}', str(cm.exception))
+        self.assertEqual(int('0b1', 16), 0xb1)
+        self.assertEqual(int('0b1', 2), 1)
+        self.assertEqual(int('-0x1f', 16), -31)
+        self.assertEqual(int('0o17', 8), 15)
+        self.assertEqual(int('-0x1f', 0), -31)
+
+    def test_divmod_few_digits(self):
+        values = [1, 2, 3, 7, 1000, MASK, BASE, 2**32 - 1, 2**32, BASE**2 - 1,
+                  BASE**2, 2**63, 2**64 - 1, 2**64, BASE**3]
+        for x in [0] + values:
+            for y in values:
+                for a, b in [(x, y), (-x, y), (x, -y), (-x, -y)]:
+                    with self.subTest(a=a, b=b):
+                        q, r = divmod(a, b)
+                        self.assertEqual(q * b + r, a)
+                        self.assertTrue(0 <= r < b or b < r <= 0)
+
+    def test_to_bytes_padding(self):
+        for x in (0, 1, 255, 2**31, MASK, BASE, 2**63, 2**64 - 1, 2**64, 2**70):
+            for length in (9, 10, 16, 33):
+                for value in (x, -x):
+                    with self.subTest(value=value, length=length):
+                        expected = (value + (1 << 8*length)) % (1 << 8*length)
+                        for byteorder in ('little', 'big'):
+                            result = value.to_bytes(length, byteorder, signed=True)
+                            self.assertEqual(len(result), length)
+                            self.assertEqual(
+                                int.from_bytes(result, byteorder), expected)
+                            if value >= 0:
+                                self.assertEqual(
+                                    value.to_bytes(length, byteorder), result)
+                            else:
+                                with self.assertRaises(OverflowError):
+                                    value.to_bytes(length, byteorder)
 
     def test_bit_length(self):
         tiny = 1e-10

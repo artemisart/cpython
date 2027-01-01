@@ -1073,8 +1073,6 @@ enum {
     _ITER_NEXT_INLINE_r23,
     _ITER_NEXT_LIST_r23,
     _ITER_NEXT_LIST_TIER_TWO_r23,
-    _ITER_NEXT_RANGE_r03,
-    _ITER_NEXT_RANGE_r13,
     _ITER_NEXT_RANGE_r23,
     _ITER_NEXT_TUPLE_r03,
     _ITER_NEXT_TUPLE_r13,
@@ -1451,7 +1449,7 @@ enum {
     _WITH_EXCEPT_START_r33,
     _YIELD_VALUE_r11,
 };
-#define MAX_UOP_REGS_ID 1663
+#define MAX_UOP_REGS_ID 1661
 
 #ifdef __cplusplus
 }

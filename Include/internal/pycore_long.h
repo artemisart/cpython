@@ -113,21 +113,45 @@ PyAPI_DATA(PyObject*) _PyLong_Rshift(PyObject *, int64_t);
 // Export for 'math' shared extension
 PyAPI_DATA(PyObject*) _PyLong_Lshift(PyObject *, int64_t);
 
-// Arithmetic on exact ints, for the specialized BINARY_OP instructions.
-// Return PyStackRef_NULL without an exception if an operand is too large
-// for the fast paths, or if the allocation fails.
-// The result can be one of the operands, with its value changed, if that is a
-// temporary result which only the stack refers to.
-PyAPI_FUNC(_PyStackRef) _PyExactLong_Add(_PyStackRef left, _PyStackRef right);
-PyAPI_FUNC(_PyStackRef) _PyExactLong_Multiply(_PyStackRef left, _PyStackRef right);
-PyAPI_FUNC(_PyStackRef) _PyExactLong_Subtract(_PyStackRef left, _PyStackRef right);
+// Operations on exact ints, for the interpreter.
+// They can store the result in an operand that is a temporary result, or in the
+// old value of the local variable that next_instr stores the result in, if
+// nothing else refers to that int.  next_instr can be NULL.
+// The result is PyStackRef_NULL, without an exception, if it can't be allocated,
+// or if an operand of * is too large (see _PyExactLong_CanMultiply()).
+PyAPI_FUNC(_PyStackRef) _PyExactLong_Add(
+    _PyStackRef left, _PyStackRef right,
+    const _Py_CODEUNIT *next_instr, _PyStackRef *locals);
+PyAPI_FUNC(_PyStackRef) _PyExactLong_Subtract(
+    _PyStackRef left, _PyStackRef right,
+    const _Py_CODEUNIT *next_instr, _PyStackRef *locals);
+PyAPI_FUNC(_PyStackRef) _PyExactLong_Multiply(
+    _PyStackRef left, _PyStackRef right,
+    const _Py_CODEUNIT *next_instr, _PyStackRef *locals);
+PyAPI_FUNC(_PyStackRef) _PyExactLong_FromLong(
+    long value, const _Py_CODEUNIT *next_instr, _PyStackRef *locals);
 
-// The part of _PyLong_ExactCompare() for ints that are not compact.
-PyAPI_FUNC(Py_ssize_t) _PyLong_LargeCompare(PyLongObject *left, PyLongObject *right);
+extern int _PyExactLong_CanMultiply(PyObject *left, PyObject *right);
+
+// Like above, but PyStackRef_NULL can also come with an exception.  Call
+// _PyLong_EnsureMemoryError() then: it sets MemoryError if there is none.
+PyAPI_FUNC(_PyStackRef) _PyExactLong_Negative(
+    _PyStackRef value, const _Py_CODEUNIT *next_instr, _PyStackRef *locals);
+PyAPI_FUNC(_PyStackRef) _PyExactLong_Invert(
+    _PyStackRef value, const _Py_CODEUNIT *next_instr, _PyStackRef *locals);
+
+typedef _PyStackRef (*_PyLong_ExactBinaryFunc)(
+    _PyStackRef left, _PyStackRef right,
+    const _Py_CODEUNIT *next_instr, _PyStackRef *locals);
 
 // The functions for the operators that BINARY_OP_EXTEND_INT handles, by oparg.
 // The others are NULL.
-PyAPI_DATA(const binaryfunc) _PyLong_BinaryOps[];
+PyAPI_DATA(const _PyLong_ExactBinaryFunc) _PyLong_ExactBinaryOps[];
+
+PyAPI_FUNC(void) _PyLong_EnsureMemoryError(void);
+
+// The part of _PyLong_ExactCompare() for ints that are not compact.
+PyAPI_FUNC(Py_ssize_t) _PyLong_LargeCompare(PyLongObject *left, PyLongObject *right);
 
 #if defined(HAVE_GCC_UINT128_T) && PYLONG_BITS_IN_DIGIT == 30
 #  define _PyLong_HAVE_INT128 1
@@ -362,20 +386,23 @@ _PyLong_FlipSign(PyLongObject *op)
 #define _PyLong_FALSE_TAG TAG_FROM_SIGN_AND_SIZE(0, 0)
 #define _PyLong_TRUE_TAG TAG_FROM_SIGN_AND_SIZE(1, 1)
 
-/* Are both exact ints, and small enough for the fast paths of the specialized
- * instructions (up to 64 bits with 30-bit digits)? */
-static inline int
-_PyLong_BothAreExactAndSmall(PyObject *a, PyObject *b)
-{
-    return PyLong_CheckExact(a) && PyLong_CheckExact(b)
-           && _PyLong_DigitCount((PyLongObject *)a) <= 3
-           && _PyLong_DigitCount((PyLongObject *)b) <= 3;
-}
-
 static inline int
 _PyLong_CheckExactAndCompact(PyObject *op)
 {
     return PyLong_CheckExact(op) && _PyLong_IsCompact((const PyLongObject *)op);
+}
+
+/* Do a and b have a value in range(2**PyLong_SHIFT)?  This is the most common
+ * case.  A single test of both tags is enough: the allowed bits are those of
+ * the sign of 0, of the immortal small ints, and of a size of one digit. */
+static inline int
+_PyLong_BothAreNonNegativeCompact(const PyLongObject *a, const PyLongObject *b)
+{
+    const uintptr_t allowed =
+        SIGN_ZERO | IMMORTALITY_BIT_MASK | (1 << NON_SIZE_BITS);
+    assert(!_PyLong_IsZero(a) || a->long_value.ob_digit[0] == 0);
+    assert(!_PyLong_IsZero(b) || b->long_value.ob_digit[0] == 0);
+    return ((a->long_value.lv_tag | b->long_value.lv_tag) & ~allowed) == 0;
 }
 
 /* Compare two exact ints: the result is negative, 0 or positive. */
@@ -384,6 +411,10 @@ _PyLong_ExactCompare(PyLongObject *a, PyLongObject *b)
 {
     assert(PyLong_CheckExact(a));
     assert(PyLong_CheckExact(b));
+    if (_PyLong_BothAreNonNegativeCompact(a, b)) {
+        return (Py_ssize_t)a->long_value.ob_digit[0]
+               - (Py_ssize_t)b->long_value.ob_digit[0];
+    }
     if (_PyLong_BothAreCompact(a, b)) {
         return _PyLong_CompactValue(a) - _PyLong_CompactValue(b);
     }

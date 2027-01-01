@@ -1430,6 +1430,9 @@ tier2_start:
         next_uop->opcode == _COLD_EXIT_r00 + current_cached_values ||
         next_uop->opcode == _COLD_DYNAMIC_EXIT_r00 + current_cached_values);
 
+#undef STORE_INSTR
+#define STORE_INSTR NULL
+
 #undef LOAD_IP
 #define LOAD_IP(UNUSED) (void)0
 

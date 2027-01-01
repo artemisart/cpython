@@ -168,6 +168,58 @@ long_normalize(PyLongObject *v)
 #define INTS64_FREELIST_DIGITS \
     ((Py_ssize_t)((128 + PyLong_SHIFT - 1) / PyLong_SHIFT))
 
+/* Take an int from a freelist.  Return NULL if the caller has to use a slower
+   function.  This doesn't call any function in release builds, so that the
+   callers don't need to save registers. */
+static inline PyLongObject *
+pop_int(struct _Py_freelist *freelist)
+{
+#if (SIZEOF_VOID_P > 4 && !defined(Py_GIL_DISABLED) \
+     && !defined(Py_REF_DEBUG) && !defined(Py_TRACE_REFS))
+    if (_PyRuntime.ref_tracer.tracer_func != NULL) {
+        return NULL;
+    }
+    PyLongObject *v = (PyLongObject *)_PyFreeList_PopMem(freelist);
+    if (v != NULL) {
+        /* See _Py_NewReference() */
+        ((PyObject *)v)->ob_refcnt_full = 1;
+    }
+    return v;
+#else
+    return (PyLongObject *)_PyFreeList_Pop(freelist);
+#endif
+}
+
+#define POP_INT(NAME) pop_int(&_Py_freelists_GET()->NAME)
+
+/* Allocate an int with space for alloc_digits digits if pop_int() returned
+   NULL. */
+static inline PyLongObject *
+long_alloc_memory(Py_ssize_t alloc_digits)
+{
+    /* Number of bytes needed is: offsetof(PyLongObject, ob_digit) +
+    sizeof(digit)*size.  Previous incarnations of this code used
+    sizeof() instead of the offsetof, but this risks being
+    incorrect in the presence of padding between the header
+    and the digits. */
+    PyLongObject *result = PyObject_Malloc(
+        offsetof(PyLongObject, long_value.ob_digit) +
+        alloc_digits*sizeof(digit));
+    if (!result) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    _PyObject_Init((PyObject*)result, &PyLong_Type);
+    _PyLong_InitTag(result);
+    return result;
+}
+
+static Py_NO_INLINE PyLongObject *
+long_alloc_slow(Py_ssize_t alloc_digits)
+{
+    return long_alloc_memory(alloc_digits);
+}
+
 static PyLongObject *
 long_alloc(Py_ssize_t size)
 {
@@ -188,30 +240,21 @@ long_alloc(Py_ssize_t size)
 
     Py_ssize_t alloc_digits = ndigits;
     if (ndigits <= INTS_FREELIST_DIGITS) {
-        result = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints);
+        result = POP_INT(ints);
         /* The block may later go on the freelist and be reused for any
            int that freelist takes, so allocate room for that many digits,
            not just ndigits. */
         alloc_digits = INTS_FREELIST_DIGITS;
     }
     else if (ndigits <= INTS64_FREELIST_DIGITS) {
-        result = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints64);
+        result = POP_INT(ints64);
         alloc_digits = INTS64_FREELIST_DIGITS;
     }
     if (result == NULL) {
-        /* Number of bytes needed is: offsetof(PyLongObject, ob_digit) +
-        sizeof(digit)*size.  Previous incarnations of this code used
-        sizeof() instead of the offsetof, but this risks being
-        incorrect in the presence of padding between the header
-        and the digits. */
-        result = PyObject_Malloc(offsetof(PyLongObject, long_value.ob_digit) +
-                                alloc_digits*sizeof(digit));
-        if (!result) {
-            PyErr_NoMemory();
+        result = long_alloc_slow(alloc_digits);
+        if (result == NULL) {
             return NULL;
         }
-        _PyObject_Init((PyObject*)result, &PyLong_Type);
-        _PyLong_InitTag(result);
     }
     _PyLong_SetSignAndDigitCount(result, size != 0, size);
 #ifdef Py_DEBUG
@@ -273,21 +316,27 @@ _PyLong_Copy(PyLongObject *src)
     return (PyObject *)result;
 }
 
+/* Like _PyLong_FromMedium(), if there is no int in the freelist. */
+static Py_NO_INLINE PyObject *
+medium_slow(sdigit x)
+{
+    PyLongObject *v = long_alloc_memory(INTS_FREELIST_DIGITS);
+    if (v != NULL) {
+        _PyLong_SetSignAndDigitCount(v, x<0?-1:1, 1);
+        v->long_value.ob_digit[0] = x < 0 ? -x : x;
+    }
+    return (PyObject *)v;
+}
+
 static PyObject *
 _PyLong_FromMedium(sdigit x)
 {
     assert(!IS_SMALL_INT(x));
     assert(is_medium_int(x));
 
-    PyLongObject *v = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints);
+    PyLongObject *v = POP_INT(ints);
     if (v == NULL) {
-        v = PyObject_Malloc(sizeof(PyLongObject));
-        if (v == NULL) {
-            PyErr_NoMemory();
-            return NULL;
-        }
-        _PyObject_Init((PyObject*)v, &PyLong_Type);
-        _PyLong_InitTag(v);
+        return medium_slow(x);
     }
     digit abs_x = x < 0 ? -x : x;
     _PyLong_SetSignAndDigitCount(v, x<0?-1:1, 1);
@@ -525,95 +574,6 @@ _PyLong_AddToInt128(PyLongObject *v, __int128_t *total)
     return 1;
 }
 #endif
-
-/* Create a stack reference to a new int.  Do not raise: return PyStackRef_NULL
- * if v is NULL, and then the unspecialized instruction tries again. */
-static _PyStackRef
-stackref_from_long(PyLongObject *v)
-{
-    if (v == NULL) {
-        PyErr_Clear();
-        return PyStackRef_NULL;
-    }
-    return PyStackRef_FromPyObjectSteal((PyObject *)v);
-}
-
-/* An operand that is a temporary result, which only the stack refers to, or
-   NULL.  The specialized instructions can store their result in it. */
-static inline PyLongObject *
-temporary_operand(_PyStackRef left, _PyStackRef right)
-{
-#ifndef Py_GIL_DISABLED
-    if (PyStackRef_RefcountOnObject(left)
-        && Py_REFCNT(PyStackRef_AsPyObjectBorrow(left)) == 1)
-    {
-        return (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
-    }
-    if (PyStackRef_RefcountOnObject(right)
-        && Py_REFCNT(PyStackRef_AsPyObjectBorrow(right)) == 1)
-    {
-        return (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
-    }
-#endif
-    return NULL;
-}
-
-/* The rest of stackref_from_stwodigits(), and the same for two-digit operands.
-   Not inlined, to keep the specialized instructions small. */
-static Py_NO_INLINE _PyStackRef
-large_from_stwodigits(stwodigits x, _PyStackRef left, _PyStackRef right)
-{
-    PyLongObject *reuse = temporary_operand(left, right);
-    twodigits abs_x = x < 0 ? 0U - (twodigits)x : (twodigits)x;
-    digit high = (digit)(abs_x >> PyLong_SHIFT);
-    if (reuse != NULL
-        && INTS_FREELIST_DIGITS >= 2
-        && _PyLong_DigitCount(reuse) <= 2     /* a block of the right size */
-        && high != 0 && abs_x >> (2 * PyLong_SHIFT) == 0)
-    {
-        digit *digits = reuse->long_value.ob_digit;
-        _PyLong_SetSignAndDigitCount(reuse, x < 0 ? -1 : 1, 2);
-        digits[0] = (digit)(abs_x & PyLong_MASK);
-        digits[1] = high;
-        return PyStackRef_FromPyObjectNew((PyObject *)reuse);
-    }
-    return stackref_from_long(_PyLong_FromSTwoDigits(x));
-}
-
-/* Create the result of an operation on left and right, or store it in one of
- * them if that is a temporary result.
- * Do not raise. Return PyStackRef_NULL if can't allocate. */
-static inline _PyStackRef
-stackref_from_stwodigits(stwodigits x, _PyStackRef left, _PyStackRef right)
-{
-    if (IS_SMALL_INT(x)) {
-        return PyStackRef_FromPyObjectBorrow(get_small_int((sdigit)x));
-    }
-    assert(x != 0);
-    if (!is_medium_int(x)) {
-        return large_from_stwodigits(x, left, right);
-    }
-    PyLongObject *v = temporary_operand(left, right);
-    if (v != NULL) {
-        Py_INCREF(v);
-    }
-    else {
-        v = (PyLongObject *)_Py_FREELIST_POP(PyLongObject, ints);
-        if (v == NULL) {
-            v = PyObject_Malloc(sizeof(PyLongObject));
-            if (v == NULL) {
-                return PyStackRef_NULL;
-            }
-            _PyObject_Init((PyObject*)v, &PyLong_Type);
-            _PyLong_InitTag(v);
-        }
-    }
-    digit abs_x = x < 0 ? (digit)(-x) : (digit)x;
-    _PyLong_SetSignAndDigitCount(v, x<0?-1:1, 1);
-    v->long_value.ob_digit[0] = abs_x;
-    return PyStackRef_FromPyObjectStealMortal((PyObject *)v);
-}
-
 
 /* If a freshly-allocated int is already shared, it must
    be a small integer, so negating it must go to PyLong_FromLong */
@@ -1402,8 +1362,10 @@ _PyLong_FromByteArray(const unsigned char* bytes, size_t n,
     return (PyObject *)maybe_small_long(long_normalize(v));
 }
 
-int
-_PyLong_AsByteArray(PyLongObject* v,
+/* _PyLong_AsByteArray() for any int.  Not inlined, so that the fast path doesn't
+   change how this is compiled. */
+static Py_NO_INLINE int
+large_as_byte_array(PyLongObject* v,
                     unsigned char* bytes, size_t n,
                     int little_endian, int is_signed,
                     int with_exceptions)
@@ -1433,30 +1395,6 @@ _PyLong_AsByteArray(PyLongObject* v,
     }
     else {
         do_twos_comp = 0;
-    }
-
-    uint64_t word;
-    if (0 < n && n <= 8 && long_as_word(v, &word)) {
-        /* The largest absolute value that fits in n bytes */
-        uint64_t max = UINT64_MAX >> (64 - 8 * n + (is_signed != 0));
-        if (word <= max + do_twos_comp) {
-            if (do_twos_comp) {
-                word = 0U - word;
-            }
-            if (n == 8) {
-                if (little_endian != PY_LITTLE_ENDIAN) {
-                    word = _Py_bswap64(word);
-                }
-                memcpy(bytes, &word, 8);
-            }
-            else {
-                for (size_t k = 0; k < n; k++) {
-                    bytes[little_endian ? k : n - 1 - k] = (unsigned char)word;
-                    word >>= 8;
-                }
-            }
-            return 0;
-        }
     }
 
     if (little_endian) {
@@ -1572,6 +1510,66 @@ _PyLong_AsByteArray(PyLongObject* v,
     }
     return -1;
 
+}
+
+int
+_PyLong_AsByteArray(PyLongObject* v,
+                    unsigned char* bytes, size_t n,
+                    int little_endian, int is_signed,
+                    int with_exceptions)
+{
+    assert(v != NULL && PyLong_Check(v));
+
+    int negative = _PyLong_IsNegative(v);
+    if (negative && !is_signed) {
+        goto large;
+    }
+    uint64_t word;
+    if (n > 8 && long_as_word(v, &word)) {
+        /* Any 64-bit value fits, with at least one byte to spare. */
+        int fill = negative ? 0xFF : 0;
+        if (negative) {
+            word = 0U - word;
+        }
+        if (little_endian != PY_LITTLE_ENDIAN) {
+            word = _Py_bswap64(word);
+        }
+        if (little_endian) {
+            memcpy(bytes, &word, 8);
+            memset(bytes + 8, fill, n - 8);
+        }
+        else {
+            memset(bytes, fill, n - 8);
+            memcpy(bytes + n - 8, &word, 8);
+        }
+        return 0;
+    }
+    if (0 < n && n <= 8 && long_as_word(v, &word)) {
+        /* The largest absolute value that fits in n bytes */
+        uint64_t max = UINT64_MAX >> (64 - 8 * n + (is_signed != 0));
+        if (word <= max + negative) {
+            if (negative) {
+                word = 0U - word;
+            }
+            if (n == 8) {
+                if (little_endian != PY_LITTLE_ENDIAN) {
+                    word = _Py_bswap64(word);
+                }
+                memcpy(bytes, &word, 8);
+            }
+            else {
+                for (size_t k = 0; k < n; k++) {
+                    bytes[little_endian ? k : n - 1 - k] = (unsigned char)word;
+                    word >>= 8;
+                }
+            }
+            return 0;
+        }
+    }
+
+large:
+    return large_as_byte_array(v, bytes, n, little_endian, is_signed,
+                               with_exceptions);
 }
 
 // Refactored out for readability, not reuse
@@ -2790,6 +2788,71 @@ long_repr(PyObject *aa)
    If base is 2, 8 or 16, add the proper prefix '0b', '0o' or '0x'
    if alternate is nonzero. */
 
+/* Write the digits of a 64-bit value for long_format_binary() in front of p.
+   Return the new start. */
+static inline char *
+format_word_binary(char *p, uint64_t n, int negative, int bits, int alternate)
+{
+    const unsigned int mask = (1U << bits) - 1;
+    do {
+        *--p = Py_hexdigits[n & mask];
+        n >>= bits;
+    } while (n != 0);
+    if (alternate) {
+        *--p = bits == 4 ? 'x' : bits == 3 ? 'o' : 'b';
+        *--p = '0';
+    }
+    if (negative) {
+        *--p = '-';
+    }
+    return p;
+}
+
+/* long_format_binary() for 64-bit values */
+static Py_NO_INLINE int
+format_word_in_base(uint64_t n, int negative, int bits, int alternate,
+                    PyObject **p_output, _PyUnicodeWriter *writer,
+                    PyBytesWriter *bytes_writer, char **bytes_str)
+{
+    char buffer[64 + 3];
+    char *end = buffer + sizeof(buffer);
+    char *p;
+    /* The compiler can optimize the code for each number of bits. */
+    switch (bits) {
+    case 4:
+        p = format_word_binary(end, n, negative, 4, alternate);
+        break;
+    case 3:
+        p = format_word_binary(end, n, negative, 3, alternate);
+        break;
+    default:
+        p = format_word_binary(end, n, negative, 1, alternate);
+    }
+    Py_ssize_t size = end - p;
+    if (writer) {
+        return _PyUnicodeWriter_WriteASCIIString(writer, p, size);
+    }
+    if (bytes_writer) {
+        char *str = PyBytesWriter_GrowAndUpdatePointer(bytes_writer, size,
+                                                       *bytes_str);
+        if (str == NULL) {
+            return -1;
+        }
+        memcpy(str, p, size);
+        *bytes_str = str + size;
+        return 0;
+    }
+    /* _PyUnicode_FormatLong() changes the string, so it must be new. */
+    PyObject *v = PyUnicode_New(size, 'x');
+    if (v == NULL) {
+        return -1;
+    }
+    memcpy(PyUnicode_1BYTE_DATA(v), p, size);
+    assert(_PyUnicode_CheckConsistency(v, 1));
+    *p_output = v;
+    return 0;
+}
+
 static int
 long_format_binary(PyObject *aa, int base, int alternate,
                    PyObject **p_output, _PyUnicodeWriter *writer,
@@ -2825,6 +2888,12 @@ long_format_binary(PyObject *aa, int base, int alternate,
         break;
     default:
         Py_UNREACHABLE();
+    }
+
+    uint64_t word;
+    if (long_as_word(a, &word)) {
+        return format_word_in_base(word, negative, bits, alternate, p_output,
+                                   writer, bytes_writer, bytes_str);
     }
 
     /* Compute exact length 'sz' of output string. */
@@ -3724,6 +3793,51 @@ _PyLong_FromBytes(const char *s, Py_ssize_t len, int base)
     return NULL;
 }
 
+/* Convert an ASCII string that only has digits, and maybe a '-' and a prefix
+   before them, if the result fits in 64 bits.  Return NULL without an exception
+   for any other string. */
+static PyObject *
+long_from_short_ascii(PyObject *u, int base)
+{
+    assert(PyUnicode_IS_ASCII(u));
+    const Py_UCS1 *s = PyUnicode_1BYTE_DATA(u);
+    const Py_UCS1 *end = s + PyUnicode_GET_LENGTH(u);
+    int negative = *s == '-';
+    s += negative;
+    if (base != 10 && end - s > 2 && *s == '0') {
+        Py_UCS1 c = s[1] | 0x20;    /* lower case */
+        int prefix = c == 'x' ? 16 : c == 'o' ? 8 : c == 'b' ? 2 : -1;
+        if (prefix == base || (base == 0 && prefix > 0)) {
+            base = prefix;
+            s += 2;
+        }
+    }
+    if (base == 0) {
+        if (*s == '0') {
+            return NULL;
+        }
+        base = 10;
+    }
+    assert(base >= 2 && base <= 36);
+    /* Only the last of 20 decimal digits can overflow. */
+    Py_ssize_t max_length = base == 10 ? 20 : 64 / _Py_bit_length(base - 1);
+    Py_ssize_t length = end - s;
+    if (length == 0 || length > max_length) {
+        return NULL;
+    }
+    uint64_t x = 0;
+    do {
+        unsigned int d = _PyLong_DigitValue[*s];
+        if (d >= (unsigned int)base
+            || (length == 20 && base == 10 && x > (UINT64_MAX - d) / 10))
+        {
+            return NULL;
+        }
+        x = x * (unsigned int)base + d;
+    } while (++s < end);
+    return (PyObject *)long_from_sign_and_word(negative, x);
+}
+
 PyObject *
 PyLong_FromUnicodeObject(PyObject *u, int base)
 {
@@ -3731,6 +3845,16 @@ PyLong_FromUnicodeObject(PyObject *u, int base)
     const char *buffer;
     char *end = NULL;
     Py_ssize_t buflen;
+
+    if (((base >= 2 && base <= 36) || base == 0) && PyUnicode_IS_ASCII(u)) {
+        result = long_from_short_ascii(u, base);
+        if (result != NULL) {
+            return result;
+        }
+        if (PyErr_Occurred()) {
+            return NULL;
+        }
+    }
 
     asciidig = _PyUnicode_TransformDecimalAndSpaceToASCII(u);
     if (asciidig == NULL)
@@ -4458,36 +4582,6 @@ long_add(PyLongObject *a, PyLongObject *b)
     return z;
 }
 
-/* Not inlined, to keep the specialized instructions small. */
-static Py_NO_INLINE _PyStackRef
-large_add(_PyStackRef left, _PyStackRef right)
-{
-    PyLongObject *a = (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
-    PyLongObject *b = (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
-    if (both_have_max_digits(a, b, 2)) {
-        return large_from_stwodigits(two_digit_value(a) + two_digit_value(b),
-                                     left, right);
-    }
-    if (both_have_max_digits(a, b, 3)) {
-        return stackref_from_long(long_add(a, b));
-    }
-    return PyStackRef_NULL;
-}
-
-/* This function returns NULL if an operand has more than three digits,
- * or if it fails to allocate, but never raises */
-_PyStackRef
-_PyExactLong_Add(_PyStackRef left, _PyStackRef right)
-{
-    PyLongObject *a = (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
-    PyLongObject *b = (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
-    if (_PyLong_BothAreCompact(a, b)) {
-        return stackref_from_stwodigits(medium_value(a) + medium_value(b),
-                                        left, right);
-    }
-    return large_add(left, right);
-}
-
 static PyObject *
 long_add_method(PyObject *a, PyObject *b)
 {
@@ -4531,34 +4625,6 @@ long_sub(PyLongObject *a, PyLongObject *b)
             z = x_sub(a, b);
     }
     return z;
-}
-
-static Py_NO_INLINE _PyStackRef
-large_sub(_PyStackRef left, _PyStackRef right)
-{
-    PyLongObject *a = (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
-    PyLongObject *b = (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
-    if (both_have_max_digits(a, b, 2)) {
-        return large_from_stwodigits(two_digit_value(a) - two_digit_value(b),
-                                     left, right);
-    }
-    if (both_have_max_digits(a, b, 3)) {
-        return stackref_from_long(long_sub(a, b));
-    }
-    return PyStackRef_NULL;
-}
-
-/* Like _PyExactLong_Add() */
-_PyStackRef
-_PyExactLong_Subtract(_PyStackRef left, _PyStackRef right)
-{
-    PyLongObject *a = (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
-    PyLongObject *b = (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
-    if (_PyLong_BothAreCompact(a, b)) {
-        return stackref_from_stwodigits(medium_value(a) - medium_value(b),
-                                        left, right);
-    }
-    return large_sub(left, right);
 }
 
 static PyObject *
@@ -5012,36 +5078,6 @@ long_mul(PyLongObject *a, PyLongObject *b)
         _PyLong_Negate(&z);
     }
     return z;
-}
-
-static Py_NO_INLINE _PyStackRef
-large_mul(_PyStackRef left, _PyStackRef right)
-{
-    PyLongObject *a = (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
-    PyLongObject *b = (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
-    /* long_mul() would check for signals for larger operands, but the
-       specialized instruction must not run arbitrary code. */
-    uint64_t abs_a, abs_b;
-    if (WIDE_IS_INT128
-        && long_as_word(a, &abs_a) && long_as_word(b, &abs_b))
-    {
-        return stackref_from_long(long_mul(a, b));
-    }
-    return PyStackRef_NULL;
-}
-
-/* This function returns NULL if an operand is too large,
- * or if it fails to allocate, but never raises */
-_PyStackRef
-_PyExactLong_Multiply(_PyStackRef left, _PyStackRef right)
-{
-    PyLongObject *a = (PyLongObject *)PyStackRef_AsPyObjectBorrow(left);
-    PyLongObject *b = (PyLongObject *)PyStackRef_AsPyObjectBorrow(right);
-    if (_PyLong_BothAreCompact(a, b)) {
-        return stackref_from_stwodigits(medium_value(a) * medium_value(b),
-                                        left, right);
-    }
-    return large_mul(left, right);
 }
 
 static PyObject *
@@ -5781,6 +5817,35 @@ long_divmod(PyObject *a, PyObject *b)
 {
     PyLongObject *div, *mod;
     CHECK_BINOP(a, b);
+
+    uint64_t abs_a, abs_b;
+    if (long_as_word((PyLongObject *)a, &abs_a)
+        && long_as_word((PyLongObject *)b, &abs_b) && abs_b != 0)
+    {
+        uint64_t q = abs_a / abs_b;
+        uint64_t r = abs_a % abs_b;
+        int negative = _PyLong_IsNegative((PyLongObject *)b);
+        int round = r != 0 && _PyLong_IsNegative((PyLongObject *)a) != negative;
+        if (round) {
+            r = abs_b - r;
+        }
+        if (_PyLong_IsNegative((PyLongObject *)a) == negative) {
+            div = long_from_sign_and_word(0, q);
+        }
+        else {
+            /* This can't overflow: abs_b > 1 if there is a remainder. */
+            div = long_from_sign_and_word(1, q + round);
+        }
+        if (div == NULL) {
+            return NULL;
+        }
+        mod = long_from_sign_and_word(negative, r);
+        if (mod == NULL) {
+            Py_DECREF(div);
+            return NULL;
+        }
+        return _PyTuple_FromPairSteal((PyObject *)div, (PyObject *)mod);
+    }
 
     if (l_divmod((PyLongObject*)a, (PyLongObject*)b, &div, &mod) < 0) {
         return NULL;
@@ -6798,34 +6863,811 @@ long_or(PyObject *a, PyObject *b)
     return long_bitwise(x, '|', y);
 }
 
-static PyObject *
-long_pow_method(PyObject *a, PyObject *b)
+/* Operations on exact ints for the interpreter.
+
+   These functions create the result only if they don't find an int to store it
+   in.  That can be an int that is freed right after the operation, because
+   nothing else refers to it:
+
+   * an operand that is a temporary result, as in x * y + 1, or
+   * the old value of the local variable that the next instruction stores the
+     result in, as in x += 1, or z = x + y in a loop.
+
+   next_instr is the next instruction, or NULL if it isn't known, and locals
+   are the local variables of the frame. */
+
+#define INT_OP_PARAMS \
+    _PyStackRef left, _PyStackRef right, \
+    const _Py_CODEUNIT *next_instr, _PyStackRef *locals
+#define INT_OP_ARGS left, right, next_instr, locals
+
+#define LEFT_INT ((PyLongObject *)PyStackRef_AsPyObjectBorrow(left))
+#define RIGHT_INT ((PyLongObject *)PyStackRef_AsPyObjectBorrow(right))
+
+static inline PyLongObject *
+find_reusable_int(INT_OP_PARAMS)
 {
-    return long_pow(a, b, Py_None);
+#if !defined(Py_GIL_DISABLED) && !defined(Py_STACKREF_DEBUG)
+    /* References that don't count ("borrowed") are to ints that something
+       else refers to. */
+    if (PyStackRef_RefcountOnObject(left) && Py_REFCNT(LEFT_INT) == 1) {
+        return LEFT_INT;
+    }
+    if (PyStackRef_RefcountOnObject(right) && Py_REFCNT(RIGHT_INT) == 1) {
+        return RIGHT_INT;
+    }
+    if (next_instr == NULL) {
+        return NULL;
+    }
+    /* Tracing can see the variable before it is stored, but it replaces the
+       opcode of the next instruction. */
+    int index = next_instr->op.arg;
+    int opcode = next_instr->op.code;
+    if (opcode == STORE_FAST_LOAD_FAST || opcode == STORE_FAST_STORE_FAST) {
+        index >>= 4;
+    }
+    else if (opcode != STORE_FAST) {
+        return NULL;
+    }
+    _PyStackRef old = locals[index];
+    if (PyStackRef_RefcountOnObject(old)) {
+        PyObject *op = PyStackRef_AsPyObjectBorrow(old);
+        if (Py_REFCNT(op) == 1 && PyLong_CheckExact(op)) {
+            return (PyLongObject *)op;
+        }
+    }
+#endif
+    return NULL;
 }
 
-/* The functions that BINARY_OP_EXTEND_INT calls.  Not + - *, which have their
-   own instructions. */
-const binaryfunc _PyLong_BinaryOps[NB_OPARG_LAST + 1] = {
-    [NB_AND] = long_and,
-    [NB_FLOOR_DIVIDE] = long_div,
-    [NB_LSHIFT] = long_lshift_method,
-    [NB_OR] = long_or,
-    [NB_POWER] = long_pow_method,
-    [NB_REMAINDER] = long_mod,
-    [NB_RSHIFT] = long_rshift,
-    [NB_TRUE_DIVIDE] = long_true_divide,
-    [NB_XOR] = long_xor,
-    [NB_INPLACE_AND] = long_and,
-    [NB_INPLACE_FLOOR_DIVIDE] = long_div,
-    [NB_INPLACE_LSHIFT] = long_lshift_method,
-    [NB_INPLACE_OR] = long_or,
-    [NB_INPLACE_POWER] = long_pow_method,
-    [NB_INPLACE_REMAINDER] = long_mod,
-    [NB_INPLACE_RSHIFT] = long_rshift,
-    [NB_INPLACE_TRUE_DIVIDE] = long_true_divide,
-    [NB_INPLACE_XOR] = long_xor,
+static inline _PyStackRef
+small_int_ref(sdigit x)
+{
+    _PyStackRef ref = PyStackRef_FromPyObjectBorrow(get_small_int(x));
+    if (PyStackRef_IsNull(ref)) {
+        /* Tell the compiler, so that the instruction doesn't check it. */
+        Py_UNREACHABLE();
+    }
+    return ref;
+}
+
+/* The digits of an int of one or two digits that is not a small int. */
+static inline _PyStackRef
+set_int_value(PyLongObject *v, int negative, twodigits abs_x)
+{
+    Py_ssize_t ndigits = 1 + (abs_x >> PyLong_SHIFT != 0);
+    _PyLong_SetSignAndDigitCount(v, 1 - 2 * negative, ndigits);
+    v->long_value.ob_digit[0] = (digit)(abs_x & PyLong_MASK);
+#if SIZEOF_VOID_P <= 4
+    if (ndigits > 1)
+#endif
+    {
+        /* If there is only one digit, this is unused space. */
+        v->long_value.ob_digit[1] = (digit)(abs_x >> PyLong_SHIFT);
+    }
+    _PyStackRef ref = PyStackRef_FromPyObjectStealMortal((PyObject *)v);
+    if (PyStackRef_IsNull(ref)) {
+        Py_UNREACHABLE();
+    }
+    return ref;
+}
+
+/* Like new_int_ref(), if there is no int to reuse. */
+static Py_NO_INLINE _PyStackRef
+new_int_ref_slow(int negative, twodigits abs_x)
+{
+    PyLongObject *v = long_alloc(1 + (abs_x >> PyLong_SHIFT != 0));
+    if (v == NULL) {
+        PyErr_Clear();
+        return PyStackRef_NULL;
+    }
+    return set_int_value(v, negative, abs_x);
+}
+
+/* The sign and the absolute value of an int of one or two digits that is not a
+   small int.  Return PyStackRef_NULL if it can't be allocated. */
+static inline _PyStackRef
+new_int_ref(int negative, twodigits abs_x, INT_OP_PARAMS)
+{
+    assert(abs_x != 0 && abs_x >> PyLong_SHIFT >> PyLong_SHIFT == 0);
+#if SIZEOF_VOID_P <= 4
+    if (abs_x >> PyLong_SHIFT != 0) {
+        /* The freelist has ints with space for one digit. */
+        return new_int_ref_slow(negative, abs_x);
+    }
+#else
+    static_assert(INTS_FREELIST_DIGITS >= 2, "");
+#endif
+    PyLongObject *v = find_reusable_int(INT_OP_ARGS);
+    if (v != NULL && _PyLong_DigitCount(v) <= INTS_FREELIST_DIGITS) {
+        /* Don't store a small value in the memory of a larger int.  Any int
+           has space for INTS_FREELIST_DIGITS digits. */
+        Py_INCREF(v);
+    }
+    else {
+        v = POP_INT(ints);
+        if (v == NULL) {
+            return new_int_ref_slow(negative, abs_x);
+        }
+    }
+    return set_int_value(v, negative, abs_x);
+}
+
+/* An int of one digit that is >= 0. */
+static inline _PyStackRef
+digit_result(digit x, INT_OP_PARAMS)
+{
+    assert(x <= PyLong_MASK);
+    if (x < _PY_NSMALLPOSINTS) {
+        return small_int_ref((sdigit)x);
+    }
+    return new_int_ref(0, x, INT_OP_ARGS);
+}
+
+/* The functions below are not inlined.  Their arguments fit in registers, so
+   that functions which end with a call to them don't need a stack frame. */
+
+/* Like new_large_int_ref(), if there is no int to reuse. */
+static Py_NO_INLINE _PyStackRef
+new_large_int_ref_slow(int negative, uwide x)
+{
+    PyLongObject *v = long_from_sign_and_uwide(negative, x);
+    if (v == NULL) {
+        PyErr_Clear();
+        return PyStackRef_NULL;
+    }
+    return PyStackRef_FromPyObjectStealMortal((PyObject *)v);
+}
+
+/* An int from its sign and its absolute value, which has more than two
+   digits. */
+static inline _PyStackRef
+new_large_int_ref(int negative, uwide x, INT_OP_PARAMS)
+{
+#if WIDE_IS_INT128
+    PyLongObject *v = find_reusable_int(INT_OP_ARGS);
+    if (v != NULL
+        && _PyLong_DigitCount(v) > INTS_FREELIST_DIGITS
+        && _PyLong_DigitCount(v) <= INTS64_FREELIST_DIGITS)
+    {
+        Py_INCREF(v);
+    }
+    else {
+        v = POP_INT(ints64);
+        if (v == NULL) {
+            return new_large_int_ref_slow(negative, x);
+        }
+    }
+    /* Ints of this size are allocated with space for 128 bits, so all the
+       digits can be written. */
+    const uint64_t mask = ((uint64_t)1 << (2 * PyLong_SHIFT)) - 1;
+    uint64_t low = (uint64_t)x & mask;
+    uint64_t middle = (uint64_t)(x >> (2 * PyLong_SHIFT)) & mask;
+    digit high = (digit)(x >> (4 * PyLong_SHIFT));
+    Py_ssize_t ndigits = high ? 5 : middle >> PyLong_SHIFT ? 4 : 3;
+    _PyLong_SetSignAndDigitCount(v, 1 - 2 * negative, ndigits);
+    digit *d = v->long_value.ob_digit;
+    d[0] = (digit)(low & PyLong_MASK);
+    d[1] = (digit)(low >> PyLong_SHIFT);
+    d[2] = (digit)(middle & PyLong_MASK);
+    d[3] = (digit)(middle >> PyLong_SHIFT);
+    d[4] = high;
+    return PyStackRef_FromPyObjectStealMortal((PyObject *)v);
+#else
+    return new_large_int_ref_slow(negative, x);
+#endif
+}
+
+static Py_NO_INLINE _PyStackRef
+word_result(int negative, uint64_t x, INT_OP_PARAMS)
+{
+    if (x >> PyLong_SHIFT >> PyLong_SHIFT == 0) {
+        if (x < _PY_NSMALLPOSINTS && (!negative || x <= _PY_NSMALLNEGINTS)) {
+            return small_int_ref(negative ? -(sdigit)x : (sdigit)x);
+        }
+        return new_int_ref(negative, (twodigits)x, INT_OP_ARGS);
+    }
+    return new_large_int_ref(negative, x, INT_OP_ARGS);
+}
+
+static Py_NO_INLINE _PyStackRef
+wide_result(wide x, INT_OP_PARAMS)
+{
+    int negative = x < 0;
+    uwide abs_x = negative ? 0U - (uwide)x : (uwide)x;
+    if (abs_x >> PyLong_SHIFT >> PyLong_SHIFT == 0) {
+        if (IS_SMALL_INT(x)) {
+            return small_int_ref((sdigit)x);
+        }
+        return new_int_ref(negative, (twodigits)abs_x, INT_OP_ARGS);
+    }
+    return new_large_int_ref(negative, abs_x, INT_OP_ARGS);
+}
+
+static Py_NO_INLINE _PyStackRef
+stwodigits_result(stwodigits x, INT_OP_PARAMS)
+{
+    /* The sign is hard to predict, so don't branch on it. */
+    twodigits negative = (twodigits)x >> (8 * sizeof(twodigits) - 1);
+    twodigits abs_x = ((twodigits)x ^ (0U - negative)) + negative;
+    if (IS_SMALL_INT(x)) {
+        return small_int_ref((sdigit)x);
+    }
+    if (abs_x >> PyLong_SHIFT >> PyLong_SHIFT == 0) {
+        return new_int_ref((int)negative, abs_x, INT_OP_ARGS);
+    }
+    return word_result((int)negative, abs_x, INT_OP_ARGS);
+}
+
+/* Like stwodigits_result(), but inlined, and only for up to two digits. */
+static inline _PyStackRef
+compact_result(stwodigits x, INT_OP_PARAMS)
+{
+    if (IS_SMALL_INT(x)) {
+        return small_int_ref((sdigit)x);
+    }
+    return new_int_ref(x < 0, (twodigits)(x < 0 ? -x : x), INT_OP_ARGS);
+}
+
+static inline _PyStackRef
+twodigits_result(twodigits x, INT_OP_PARAMS)
+{
+    assert(x >> PyLong_SHIFT >> PyLong_SHIFT == 0);
+    if (x < _PY_NSMALLPOSINTS) {
+        return small_int_ref((sdigit)x);
+    }
+    return new_int_ref(0, x, INT_OP_ARGS);
+}
+
+/* The result of a function that raised an exception if it returned NULL. */
+static inline _PyStackRef
+object_result(PyObject *v)
+{
+    return v == NULL ? PyStackRef_NULL : PyStackRef_FromPyObjectSteal(v);
+}
+
+/* The result of + or -, for which the interpreter does not handle errors: it
+   runs the unspecialized instruction if the result is PyStackRef_NULL. */
+static inline _PyStackRef
+object_result_no_error(PyLongObject *v)
+{
+    if (v == NULL) {
+        PyErr_Clear();
+    }
+    return object_result((PyObject *)v);
+}
+
+/* The functions for the specialized instructions handle the most common cases.
+   The others are not inlined, to keep the instructions small. */
+
+static Py_NO_INLINE _PyStackRef
+large_add(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (both_have_max_digits(a, b, 2)) {
+        return stwodigits_result(two_digit_value(a) + two_digit_value(b),
+                                 INT_OP_ARGS);
+    }
+#if WIDE_DIGITS > 2
+    if (both_have_max_digits(a, b, WIDE_DIGITS)) {
+        return wide_result(wide_value(a) + wide_value(b), INT_OP_ARGS);
+    }
+#endif
+    return object_result_no_error(long_add(a, b));
+}
+
+static Py_NO_INLINE _PyStackRef
+large_sub(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (both_have_max_digits(a, b, 2)) {
+        return stwodigits_result(two_digit_value(a) - two_digit_value(b),
+                                 INT_OP_ARGS);
+    }
+#if WIDE_DIGITS > 2
+    if (both_have_max_digits(a, b, WIDE_DIGITS)) {
+        return wide_result(wide_value(a) - wide_value(b), INT_OP_ARGS);
+    }
+#endif
+    return object_result_no_error(long_sub(a, b));
+}
+
+static Py_NO_INLINE _PyStackRef
+large_mul(INT_OP_PARAMS)
+{
+#if WIDE_IS_INT128
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    uint64_t abs_a, abs_b;
+    if (long_as_word(a, &abs_a) && long_as_word(b, &abs_b)) {
+        uwide x = (uwide)abs_a * abs_b;
+        int negative = !_PyLong_SameSign(a, b);
+        if (x >> (WIDE_BITS - 1) == 0) {
+            return wide_result(negative ? -(wide)x : (wide)x, INT_OP_ARGS);
+        }
+        return new_large_int_ref(negative, x, INT_OP_ARGS);
+    }
+#endif
+    /* long_mul() would check for signals, but this instruction must not run
+       arbitrary code. */
+    return PyStackRef_NULL;
+}
+
+/* Return PyStackRef_NULL without an exception if the result can't be
+   allocated. */
+_PyStackRef
+_PyExactLong_Add(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    int negative = 0;
+    digit abs_x;
+    if (_PyLong_BothAreNonNegativeCompact(a, b)) {
+        abs_x = a->long_value.ob_digit[0] + b->long_value.ob_digit[0];
+        if (abs_x < _PY_NSMALLPOSINTS) {
+            return small_int_ref((sdigit)abs_x);
+        }
+        if (abs_x > PyLong_MASK) {
+            return large_add(INT_OP_ARGS);
+        }
+    }
+    else if (_PyLong_BothAreCompact(a, b)) {
+        stwodigits x = medium_value(a) + medium_value(b);
+        if (IS_SMALL_INT(x)) {
+            return small_int_ref((sdigit)x);
+        }
+        if (!is_medium_int(x)) {
+            return large_add(INT_OP_ARGS);
+        }
+        negative = x < 0;
+        abs_x = (digit)(x < 0 ? -x : x);
+    }
+    else {
+        return large_add(INT_OP_ARGS);
+    }
+    return new_int_ref(negative, abs_x, INT_OP_ARGS);
+}
+
+/* Like _PyExactLong_Add() */
+_PyStackRef
+_PyExactLong_Subtract(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    stwodigits x;
+    if (_PyLong_BothAreNonNegativeCompact(a, b)) {
+        x = (stwodigits)a->long_value.ob_digit[0]
+            - (stwodigits)b->long_value.ob_digit[0];
+    }
+    else if (_PyLong_BothAreCompact(a, b)) {
+        x = medium_value(a) - medium_value(b);
+        if (!is_medium_int(x)) {
+            return large_sub(INT_OP_ARGS);
+        }
+    }
+    else {
+        return large_sub(INT_OP_ARGS);
+    }
+    if (IS_SMALL_INT(x)) {
+        return small_int_ref((sdigit)x);
+    }
+    return new_int_ref(x < 0, (digit)(x < 0 ? -x : x), INT_OP_ARGS);
+}
+
+/* Like _PyExactLong_Add(), but also return PyStackRef_NULL if an operand is too
+   large. */
+_PyStackRef
+_PyExactLong_Multiply(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    int negative = 0;
+    twodigits abs_x;
+    if (_PyLong_BothAreNonNegativeCompact(a, b)) {
+        abs_x = (twodigits)a->long_value.ob_digit[0]
+                * b->long_value.ob_digit[0];
+        if (abs_x < _PY_NSMALLPOSINTS) {
+            return small_int_ref((sdigit)abs_x);
+        }
+    }
+    else if (_PyLong_BothAreCompact(a, b)) {
+        stwodigits x = medium_value(a) * medium_value(b);
+        if (IS_SMALL_INT(x)) {
+            return small_int_ref((sdigit)x);
+        }
+        negative = x < 0;
+        abs_x = (twodigits)(x < 0 ? -x : x);
+    }
+    else {
+        return large_mul(INT_OP_ARGS);
+    }
+    return new_int_ref(negative, abs_x, INT_OP_ARGS);
+}
+
+/* The value of an item of a range.  Return PyStackRef_NULL without an exception
+   if it can't be allocated. */
+_PyStackRef
+_PyExactLong_FromLong(long x, const _Py_CODEUNIT *next_instr,
+                      _PyStackRef *locals)
+{
+    _PyStackRef left = PyStackRef_NULL, right = PyStackRef_NULL;
+    if (x >= 0 && x <= PyLong_MASK) {
+        return digit_result((digit)x, INT_OP_ARGS);
+    }
+    static_assert(sizeof(x) <= sizeof(stwodigits), "");
+    return stwodigits_result(x, INT_OP_ARGS);
+}
+
+/* The functions below return PyStackRef_NULL on failure.  If there is no
+   exception, an int could not be allocated.  The caller must set MemoryError
+   then, so that these functions can end with a tail call. */
+
+void
+_PyLong_EnsureMemoryError(void)
+{
+    if (!PyErr_Occurred()) {
+        PyErr_NoMemory();
+    }
+}
+
+_PyStackRef
+_PyExactLong_Negative(_PyStackRef left, const _Py_CODEUNIT *next_instr,
+                      _PyStackRef *locals)
+{
+    _PyStackRef right = PyStackRef_NULL;
+    PyLongObject *a = LEFT_INT;
+    if (_PyLong_DigitCount(a) <= 2) {
+        return stwodigits_result(-two_digit_value(a), INT_OP_ARGS);
+    }
+    if (_PyLong_DigitCount(a) <= WIDE_DIGITS) {
+        return wide_result(-wide_value(a), INT_OP_ARGS);
+    }
+    return object_result((PyObject *)long_neg(a));
+}
+
+_PyStackRef
+_PyExactLong_Invert(_PyStackRef left, const _Py_CODEUNIT *next_instr,
+                    _PyStackRef *locals)
+{
+    _PyStackRef right = PyStackRef_NULL;
+    PyLongObject *a = LEFT_INT;
+    if (_PyLong_DigitCount(a) <= 2) {
+        return stwodigits_result(~two_digit_value(a), INT_OP_ARGS);
+    }
+    if (_PyLong_DigitCount(a) <= WIDE_DIGITS) {
+        return wide_result(~wide_value(a), INT_OP_ARGS);
+    }
+    return object_result(long_invert((PyObject *)a));
+}
+
+#define LARGE_BITWISE_OP(NAME, OP, FUNC) \
+    static Py_NO_INLINE _PyStackRef \
+    NAME(INT_OP_PARAMS) \
+    { \
+        PyLongObject *a = LEFT_INT, *b = RIGHT_INT; \
+        if (_PyLong_BothAreCompact(a, b)) { \
+            return compact_result(medium_value(a) OP medium_value(b), \
+                                  INT_OP_ARGS); \
+        } \
+        if (both_have_max_digits(a, b, 2)) { \
+            return stwodigits_result(two_digit_value(a) OP two_digit_value(b), \
+                                  INT_OP_ARGS); \
+        } \
+        if (both_have_max_digits(a, b, WIDE_DIGITS)) { \
+            return wide_result(wide_value(a) OP wide_value(b), INT_OP_ARGS); \
+        } \
+        return object_result(FUNC((PyObject *)a, (PyObject *)b)); \
+    }
+
+LARGE_BITWISE_OP(large_xor, ^, long_xor)
+LARGE_BITWISE_OP(large_or, |, long_or)
+
+static Py_NO_INLINE _PyStackRef
+large_and(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (_PyLong_BothAreCompact(a, b)) {
+        return compact_result(medium_value(a) & medium_value(b), INT_OP_ARGS);
+    }
+    if (both_have_max_digits(a, b, 2)) {
+        return stwodigits_result(two_digit_value(a) & two_digit_value(b),
+                              INT_OP_ARGS);
+    }
+    /* Masks: if b >= 0, a & b only depends on the digits of a that b has. */
+    if (_PyLong_DigitCount(a) < _PyLong_DigitCount(b)) {
+        PyLongObject *t = a;
+        a = b;
+        b = t;
+    }
+    if (_PyLong_DigitCount(b) <= WIDE_DIGITS
+        && (!_PyLong_IsNegative(b) || _PyLong_DigitCount(a) <= WIDE_DIGITS))
+    {
+        return wide_result(wide_low_digits(a) & wide_value(b), INT_OP_ARGS);
+    }
+    return object_result(long_and((PyObject *)a, (PyObject *)b));
+}
+
+static _PyStackRef
+exact_and(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    /* If neither is negative, the result only has as many digits as the
+       smallest operand. */
+    if (((a->long_value.lv_tag | b->long_value.lv_tag) & SIGN_NEGATIVE) == 0
+        && (_PyLong_IsCompact(b) || _PyLong_IsCompact(a)))
+    {
+        return digit_result(a->long_value.ob_digit[0] & b->long_value.ob_digit[0],
+                         INT_OP_ARGS);
+    }
+    return large_and(INT_OP_ARGS);
+}
+
+static _PyStackRef
+exact_xor(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (_PyLong_BothAreNonNegativeCompact(a, b)) {
+        return digit_result(a->long_value.ob_digit[0] ^ b->long_value.ob_digit[0],
+                         INT_OP_ARGS);
+    }
+    return large_xor(INT_OP_ARGS);
+}
+
+static _PyStackRef
+exact_or(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (_PyLong_BothAreNonNegativeCompact(a, b)) {
+        return digit_result(a->long_value.ob_digit[0] | b->long_value.ob_digit[0],
+                         INT_OP_ARGS);
+    }
+    return large_or(INT_OP_ARGS);
+}
+
+static Py_NO_INLINE _PyStackRef
+large_lshift(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    Py_ssize_t size = _PyLong_DigitCount(a);
+    if (_PyLong_IsNonNegativeCompact(b)) {
+        /* Check that the result fits in a wide, with one bit to spare for the
+           sign. */
+        digit shift = b->long_value.ob_digit[0];
+        if (size <= WIDE_DIGITS
+            && shift < (digit)(WIDE_BITS - size * PyLong_SHIFT))
+        {
+            return wide_result((wide)((uwide)wide_value(a) << shift),
+                               INT_OP_ARGS);
+        }
+        return object_result(long_lshift_int64(a, shift));
+    }
+    return object_result(long_lshift_method((PyObject *)a, (PyObject *)b));
+}
+
+static _PyStackRef
+exact_lshift(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (_PyLong_BothAreNonNegativeCompact(a, b)
+        && b->long_value.ob_digit[0] <= PyLong_SHIFT)
+    {
+        return twodigits_result((twodigits)a->long_value.ob_digit[0]
+                                 << b->long_value.ob_digit[0],
+                             INT_OP_ARGS);
+    }
+    return large_lshift(INT_OP_ARGS);
+}
+
+static Py_NO_INLINE _PyStackRef
+large_rshift(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (_PyLong_IsNonNegativeCompact(b)) {
+        int shift = (int)b->long_value.ob_digit[0];
+        if (_PyLong_DigitCount(a) <= 2) {
+            return stwodigits_result(
+                    Py_ARITHMETIC_RIGHT_SHIFT(
+                        stwodigits, two_digit_value(a),
+                        Py_MIN(shift, 2 * PyLong_SHIFT)),
+                    INT_OP_ARGS);
+        }
+        if (_PyLong_DigitCount(a) <= WIDE_DIGITS) {
+            return wide_result(
+                    Py_ARITHMETIC_RIGHT_SHIFT(
+                        wide, wide_value(a),
+                        Py_MIN(shift, WIDE_DIGITS * PyLong_SHIFT)),
+                    INT_OP_ARGS);
+        }
+    }
+    return object_result(long_rshift((PyObject *)a, (PyObject *)b));
+}
+
+static _PyStackRef
+exact_rshift(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (_PyLong_BothAreNonNegativeCompact(a, b)) {
+        digit x = a->long_value.ob_digit[0];
+        digit shift = b->long_value.ob_digit[0];
+        return digit_result(shift < PyLong_SHIFT ? x >> shift : 0, INT_OP_ARGS);
+    }
+    return large_rshift(INT_OP_ARGS);
+}
+
+static Py_NO_INLINE _PyStackRef
+large_floor_divide(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    uint64_t abs_a, abs_b;
+    if (((a->long_value.lv_tag | b->long_value.lv_tag) & SIGN_MASK) == 0) {
+        /* Both are positive. */
+        if (long_as_word(a, &abs_a) && long_as_word(b, &abs_b)) {
+            uint64_t x = abs_a / abs_b;
+            if (x < _PY_NSMALLPOSINTS) {
+                return small_int_ref((sdigit)x);
+            }
+            return word_result(0, x, INT_OP_ARGS);
+        }
+    }
+    else if (_PyLong_DigitCount(a) == 1 && _PyLong_DigitCount(b) == 1) {
+        digit x = a->long_value.ob_digit[0], y = b->long_value.ob_digit[0];
+        if (_PyLong_SameSign(a, b)) {
+            return digit_result(x / y, INT_OP_ARGS);
+        }
+        return compact_result(-1 - (stwodigits)((x - 1) / y), INT_OP_ARGS);
+    }
+    else if (long_as_word(a, &abs_a) && long_as_word(b, &abs_b) && abs_b != 0) {
+        uint64_t x = abs_a / abs_b;
+        int negative = _PyLong_IsNegative(a) != _PyLong_IsNegative(b);
+        if (negative) {
+            x += x * abs_b != abs_a;    /* round down */
+        }
+        return word_result(negative && x != 0, x, INT_OP_ARGS);
+    }
+    return object_result(large_floor_div(a, b));
+}
+
+static _PyStackRef
+exact_floor_divide(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (_PyLong_BothAreNonNegativeCompact(a, b) && !_PyLong_IsZero(b)) {
+        return digit_result(a->long_value.ob_digit[0] / b->long_value.ob_digit[0],
+                         INT_OP_ARGS);
+    }
+    return large_floor_divide(INT_OP_ARGS);
+}
+
+static Py_NO_INLINE _PyStackRef
+large_remainder(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (_PyLong_DigitCount(a) == 1 && _PyLong_DigitCount(b) == 1) {
+        /* At least one is negative. */
+        digit m = a->long_value.ob_digit[0], n = b->long_value.ob_digit[0];
+        m = _PyLong_SameSign(a, b) ? m % n : n - 1 - (m - 1) % n;
+        return compact_result(
+            _PyLong_IsNegative(b) ? -(stwodigits)m : (stwodigits)m, INT_OP_ARGS);
+    }
+    uint64_t abs_a, abs_b, x;
+    if (!long_as_word(b, &abs_b) || abs_b == 0) {
+        goto other;
+    }
+    if (long_as_word(a, &abs_a)) {
+        x = abs_a % abs_b;
+    }
+#if WIDE_IS_INT128
+    else if (_PyLong_DigitCount(a) <= 4) {
+        /* Products of two ints of up to 60 bits, as in x * y % z. */
+        const digit *d = a->long_value.ob_digit;
+        uwide wide_a = 0;
+        for (Py_ssize_t i = _PyLong_DigitCount(a); --i >= 0; ) {
+            wide_a = (wide_a << PyLong_SHIFT) | d[i];
+        }
+        x = (uint64_t)(wide_a % abs_b);
+    }
+#endif
+    else if (abs_b <= PyLong_MASK) {
+        twodigits rem = 0;
+        for (Py_ssize_t i = _PyLong_DigitCount(a); --i >= 0; ) {
+            rem = ((rem << PyLong_SHIFT) | a->long_value.ob_digit[i])
+                  % (digit)abs_b;
+        }
+        x = rem;
+    }
+    else {
+        goto other;
+    }
+    if (x != 0 && _PyLong_IsNegative(a) != _PyLong_IsNegative(b)) {
+        x = abs_b - x;
+    }
+    return word_result(x != 0 && _PyLong_IsNegative(b), x, INT_OP_ARGS);
+
+other:
+    return object_result(long_mod((PyObject *)a, (PyObject *)b));
+}
+
+static _PyStackRef
+exact_remainder(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (_PyLong_BothAreNonNegativeCompact(a, b) && !_PyLong_IsZero(b)) {
+        return digit_result(a->long_value.ob_digit[0] % b->long_value.ob_digit[0],
+                         INT_OP_ARGS);
+    }
+    return large_remainder(INT_OP_ARGS);
+}
+
+static _PyStackRef
+exact_true_divide(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (_PyLong_BothAreNonNegativeCompact(a, b) && !_PyLong_IsZero(b)) {
+        /* Both values are exact, so the result is correctly rounded. */
+        return object_result(
+            PyFloat_FromDouble((double)a->long_value.ob_digit[0]
+                               / (double)b->long_value.ob_digit[0]));
+    }
+    return object_result(long_true_divide((PyObject *)a, (PyObject *)b));
+}
+
+static _PyStackRef
+exact_power(INT_OP_PARAMS)
+{
+    PyLongObject *a = LEFT_INT, *b = RIGHT_INT;
+    if (_PyLong_IsNonNegativeCompact(b) && b->long_value.ob_digit[0] == 2) {
+        if (_PyLong_IsCompact(a)) {
+            twodigits x = a->long_value.ob_digit[0];
+            return twodigits_result(x * x, INT_OP_ARGS);
+        }
+        return object_result((PyObject *)long_mul(a, a));
+    }
+    return object_result(long_pow((PyObject *)a, (PyObject *)b, Py_None));
+}
+
+/* Is _PyExactLong_Multiply() possible? */
+int
+_PyExactLong_CanMultiply(PyObject *a, PyObject *b)
+{
+    uint64_t word;
+    return _PyLong_BothAreCompact((PyLongObject *)a, (PyLongObject *)b)
+           || (WIDE_IS_INT128
+               && long_as_word((PyLongObject *)a, &word)
+               && long_as_word((PyLongObject *)b, &word));
+}
+
+static _PyStackRef
+exact_multiply(INT_OP_PARAMS)
+{
+    return object_result((PyObject *)long_mul(LEFT_INT, RIGHT_INT));
+}
+
+/* The functions that BINARY_OP_EXTEND_INT calls.  + and - have their own
+   instructions, and so does * if the operands are not too large. */
+const _PyLong_ExactBinaryFunc _PyLong_ExactBinaryOps[NB_OPARG_LAST + 1] = {
+    [NB_AND] = exact_and,
+    [NB_FLOOR_DIVIDE] = exact_floor_divide,
+    [NB_LSHIFT] = exact_lshift,
+    [NB_MULTIPLY] = exact_multiply,
+    [NB_OR] = exact_or,
+    [NB_POWER] = exact_power,
+    [NB_REMAINDER] = exact_remainder,
+    [NB_RSHIFT] = exact_rshift,
+    [NB_TRUE_DIVIDE] = exact_true_divide,
+    [NB_XOR] = exact_xor,
+    [NB_INPLACE_AND] = exact_and,
+    [NB_INPLACE_FLOOR_DIVIDE] = exact_floor_divide,
+    [NB_INPLACE_LSHIFT] = exact_lshift,
+    [NB_INPLACE_MULTIPLY] = exact_multiply,
+    [NB_INPLACE_OR] = exact_or,
+    [NB_INPLACE_POWER] = exact_power,
+    [NB_INPLACE_REMAINDER] = exact_remainder,
+    [NB_INPLACE_RSHIFT] = exact_rshift,
+    [NB_INPLACE_TRUE_DIVIDE] = exact_true_divide,
+    [NB_INPLACE_XOR] = exact_xor,
 };
+
+#undef INT_OP_PARAMS
+#undef INT_OP_ARGS
+#undef LEFT_INT
+#undef RIGHT_INT
+#undef LARGE_BITWISE_OP
 
 static PyObject *
 long_long(PyObject *v)
@@ -6838,6 +7680,45 @@ long_long(PyObject *v)
     }
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+/* Binary GCD: shifts and subtractions are faster than divisions. */
+static uint64_t
+word_gcd(uint64_t a, uint64_t b)
+{
+    if (b == 0) {
+        return a;
+    }
+    /* The sizes of the operands can be very different. */
+    a %= b;
+    if (a == 0) {
+        return b;
+    }
+    int shift = __builtin_ctzll(a | b);
+    a >>= __builtin_ctzll(a);
+    b >>= __builtin_ctzll(b);
+    while (a != b) {
+        /* Both are odd.  Set b to the smallest and a to the difference, without
+           a branch that is hard to predict. */
+        uint64_t diff = a - b;
+        uint64_t mask = 0U - (uint64_t)(a < b);
+        b += diff & mask;
+        a = ((diff ^ mask) - mask) >> __builtin_ctzll(diff);
+    }
+    return a << shift;
+}
+#else
+static uint64_t
+word_gcd(uint64_t a, uint64_t b)
+{
+    while (b != 0) {
+        uint64_t t = b;
+        b = a % b;
+        a = t;
+    }
+    return a;
+}
+#endif
+
 PyObject *
 _PyLong_GCD(PyObject *aarg, PyObject *barg)
 {
@@ -6849,10 +7730,9 @@ _PyLong_GCD(PyObject *aarg, PyObject *barg)
 
     a = (PyLongObject *)aarg;
     b = (PyLongObject *)barg;
-    if (_PyLong_DigitCount(a) <= 2 && _PyLong_DigitCount(b) <= 2) {
-        Py_INCREF(a);
-        Py_INCREF(b);
-        goto simple;
+    uint64_t abs_a, abs_b;
+    if (long_as_word(a, &abs_a) && long_as_word(b, &abs_b)) {
+        return (PyObject *)long_from_sign_and_word(0, word_gcd(abs_a, abs_b));
     }
 
     /* Initial reduction: make sure that 0 <= b <= a. */
@@ -7004,39 +7884,15 @@ _PyLong_GCD(PyObject *aarg, PyObject *barg)
     Py_XDECREF(c);
     Py_XDECREF(d);
 
-simple:
+    /* a fits in two digits, so b must too. */
     assert(Py_REFCNT(a) > 0);
     assert(Py_REFCNT(b) > 0);
-/* Issue #24999: use two shifts instead of ">> 2*PyLong_SHIFT" to avoid
-   undefined behaviour when LONG_MAX type is smaller than 60 bits */
-#if LONG_MAX >> PyLong_SHIFT >> PyLong_SHIFT
-    /* a fits into a long, so b must too */
-    x = PyLong_AsLong((PyObject *)a);
-    y = PyLong_AsLong((PyObject *)b);
-#elif LLONG_MAX >> PyLong_SHIFT >> PyLong_SHIFT
-    x = PyLong_AsLongLong((PyObject *)a);
-    y = PyLong_AsLongLong((PyObject *)b);
-#else
-# error "_PyLong_GCD"
-#endif
-    x = Py_ABS(x);
-    y = Py_ABS(y);
+    if (!long_as_word(a, &abs_a) || !long_as_word(b, &abs_b)) {
+        Py_UNREACHABLE();
+    }
     Py_DECREF(a);
     Py_DECREF(b);
-
-    /* usual Euclidean algorithm for longs */
-    while (y != 0) {
-        t = y;
-        y = x % y;
-        x = t;
-    }
-#if LONG_MAX >> PyLong_SHIFT >> PyLong_SHIFT
-    return PyLong_FromLong(x);
-#elif LLONG_MAX >> PyLong_SHIFT >> PyLong_SHIFT
-    return PyLong_FromLongLong(x);
-#else
-# error "_PyLong_GCD"
-#endif
+    return (PyObject *)long_from_sign_and_word(0, word_gcd(abs_a, abs_b));
 
 error:
     Py_DECREF(a);
@@ -7432,6 +8288,13 @@ int_bit_count_impl(PyObject *self)
     Py_ssize_t ndigits = _PyLong_DigitCount(z);
     int64_t bit_count = 0;
 
+    if (ndigits <= 2) {
+        int count = ndigits > 0 ? popcount_digit(z->long_value.ob_digit[0]) : 0;
+        if (ndigits == 2) {
+            count += popcount_digit(z->long_value.ob_digit[1]);
+        }
+        return get_small_int((sdigit)count);
+    }
     for (Py_ssize_t i = 0; i < ndigits; i++) {
         bit_count += popcount_digit(z->long_value.ob_digit[i]);
     }

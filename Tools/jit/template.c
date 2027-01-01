@@ -97,6 +97,9 @@ do {                                                                       \
     tstate->current_executor = NULL;                              \
     _PyFrame_SetStackPointer(frame, stack_pointer);
 
+#undef STORE_INSTR
+#define STORE_INSTR NULL
+
 #undef LOAD_IP
 #define LOAD_IP(UNUSED) \
     do {                \

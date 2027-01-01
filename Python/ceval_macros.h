@@ -284,6 +284,10 @@ GETITEM(PyObject *v, Py_ssize_t i) {
 #define LOCALS_ARRAY    (frame->localsplus)
 #define GETLOCAL(i)     (frame->localsplus[i])
 
+/* The next instruction, for functions that want to know if it stores their
+   result in a local variable.  It is redefined as NULL for Tier 2. */
+#define STORE_INSTR next_instr
+
 
 #ifdef Py_STATS
 #define UPDATE_MISS_STATS(INSTNAME)                              \
@@ -685,7 +689,7 @@ gen_try_set_executing(PyGenObject *gen)
         }                                                                \
     } while (0);                                                         \
     if (PyStackRef_IsNull(_int_inplace_res)) {                           \
-        _int_inplace_res = FUNC(left, right);                            \
+        _int_inplace_res = FUNC(left, right, NULL, NULL);                \
     }
 
 #define CALL_TP_ITERITEM_NO_ESCAPE(ITER, INDEX) \
