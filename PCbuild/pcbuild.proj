@@ -21,7 +21,9 @@
       <Platform>$(PreferredToolArchitecture)</Platform>
       <Configuration>$(Configuration)</Configuration>
       <Configuration Condition="$(Configuration) == 'PGInstrument'">Release</Configuration>
-      <Properties></Properties>
+      <!-- This tool can be a 32-bit program, which doesn't support 60-bit digits.
+           Its output doesn't depend on the size of the digits. -->
+      <Properties>BigDigits=</Properties>
       <BuildTarget>Build</BuildTarget>
       <CleanTarget>Clean</CleanTarget>
       <CleanAllTarget>CleanAll</CleanAllTarget>

@@ -694,6 +694,7 @@ PyLong_AsLongAndOverflow(PyObject *vv, int *overflow)
 
 #ifdef LONG_SMALLER_THAN_DIGIT
         *overflow = sign;
+        goto exit;
 #else
         unsigned long x = unroll_digits_ulong(v, &i);
         while (--i >= 0) {
@@ -3790,7 +3791,7 @@ long_divrem(PyLongObject *a, PyLongObject *b,
         z = divrem1(a, b->long_value.ob_digit[0], &rem);
         if (z == NULL)
             return -1;
-        *prem = (PyLongObject *) PyLong_FromLong((long)rem);
+        *prem = _PyLong_FromSTwoDigits(rem);
         if (*prem == NULL) {
             Py_DECREF(z);
             return -1;
@@ -4134,7 +4135,7 @@ _PyLong_Frexp(PyLongObject *a, int64_t *e)
 
     /* Round, and convert to double. */
     x_digits[0] += half_even_correction[x_digits[0] & 7];
-    dx = x_digits[--x_size];
+    dx = (double)x_digits[--x_size];
     while (x_size > 0)
         dx = dx * PyLong_BASE + x_digits[--x_size];
 
@@ -5060,7 +5061,7 @@ fast_mod(PyLongObject *a, PyLongObject *b)
         mod = right - 1 - (left - 1) % right;
     }
 
-    return PyLong_FromLong(mod * sign);
+    return (PyObject *)_PyLong_FromSTwoDigits(mod * sign);
 }
 
 /* Fast floor division for single-digit longs. */
@@ -5082,7 +5083,7 @@ fast_floor_div(PyLongObject *a, PyLongObject *b)
         div = -1 - (left - 1) / right;
     }
 
-    return PyLong_FromLong(div);
+    return (PyObject *)_PyLong_FromSTwoDigits(div);
 }
 
 #ifdef WITH_PYLONG_MODULE
@@ -5403,10 +5404,10 @@ long_true_divide(PyObject *v, PyObject *w)
          b->long_value.ob_digit[MANT_DIG_DIGITS] >> MANT_DIG_BITS == 0);
     if (a_is_small && b_is_small) {
         double da, db;
-        da = a->long_value.ob_digit[--a_size];
+        da = (double)a->long_value.ob_digit[--a_size];
         while (a_size > 0)
             da = da * PyLong_BASE + a->long_value.ob_digit[--a_size];
-        db = b->long_value.ob_digit[--b_size];
+        db = (double)b->long_value.ob_digit[--b_size];
         while (b_size > 0)
             db = db * PyLong_BASE + b->long_value.ob_digit[--b_size];
         result = da / db;
@@ -5512,7 +5513,7 @@ long_true_divide(PyObject *v, PyObject *w)
     x->long_value.ob_digit[0] = low & ~(2U*mask-1U);
 
     /* Convert x to a double dx; the conversion is exact. */
-    dx = x->long_value.ob_digit[--x_size];
+    dx = (double)x->long_value.ob_digit[--x_size];
     while (x_size > 0)
         dx = dx * PyLong_BASE + x->long_value.ob_digit[--x_size];
     Py_DECREF(x);

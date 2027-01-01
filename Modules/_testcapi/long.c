@@ -177,7 +177,7 @@ pylong_export(PyObject *module, PyObject *obj)
         goto error;
     }
     for (Py_ssize_t i = 0; i < export_long.ndigits; i++) {
-        PyObject *item = PyLong_FromUnsignedLong(export_long_digits[i]);
+        PyObject *item = PyLong_FromUInt64(export_long_digits[i]);
         if (item == NULL) {
             goto error;
         }
