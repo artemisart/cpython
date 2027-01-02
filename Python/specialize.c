@@ -2609,6 +2609,16 @@ _Py_Specialize_CompareOp(_PyStackRef lhs_st, _PyStackRef rhs_st, _Py_CODEUNIT *i
     // All of these specializations compute boolean values, so they're all valid
     // regardless of the fifth-lowest oparg bit.
     if (Py_TYPE(lhs) != Py_TYPE(rhs)) {
+        if (PyFloat_CheckExact(lhs) && PyLong_CheckExact(rhs) &&
+                _PyLong_IsCompact((PyLongObject *)rhs)) {
+            specialized_op = COMPARE_OP_FLOAT_LONG;
+            goto success;
+        }
+        if (PyLong_CheckExact(lhs) && _PyLong_IsCompact((PyLongObject *)lhs) &&
+                PyFloat_CheckExact(rhs)) {
+            specialized_op = COMPARE_OP_LONG_FLOAT;
+            goto success;
+        }
         SPECIALIZATION_FAIL(COMPARE_OP, compare_op_fail_kind(lhs, rhs));
         goto failure;
     }

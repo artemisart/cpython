@@ -3200,6 +3200,8 @@ dummy_func(
             COMPARE_OP_FLOAT,
             COMPARE_OP_INT,
             COMPARE_OP_STR,
+            COMPARE_OP_FLOAT_LONG,
+            COMPARE_OP_LONG_FLOAT,
         };
 
         specializing op(_SPECIALIZE_COMPARE_OP, (counter/1, left, right -- left, right)) {
@@ -3244,12 +3246,59 @@ dummy_func(
         macro(COMPARE_OP_STR) =
             _GUARD_TOS_UNICODE + _GUARD_NOS_UNICODE + unused/1 + _COMPARE_OP_STR + _POP_TOP_UNICODE + _POP_TOP_UNICODE;
 
+        macro(COMPARE_OP_FLOAT_LONG) =
+            _GUARD_TOS_INT + _GUARD_NOS_FLOAT + unused/1 + _COMPARE_OP_FLOAT_LONG + _POP_TOP_INT + _POP_TOP_FLOAT;
+
+        macro(COMPARE_OP_LONG_FLOAT) =
+            _GUARD_TOS_FLOAT + _GUARD_NOS_INT + unused/1 + _COMPARE_OP_LONG_FLOAT + _POP_TOP_FLOAT + _POP_TOP_INT;
+
         op(_COMPARE_OP_FLOAT, (left, right -- res, l, r)) {
             PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
             PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
 
             STAT_INC(COMPARE_OP, hit);
             double dleft = PyFloat_AS_DOUBLE(left_o);
+            double dright = PyFloat_AS_DOUBLE(right_o);
+            // 1 if NaN, 2 if <, 4 if >, 8 if ==; this matches low four bits of the oparg
+            int sign_ish = COMPARISON_BIT(dleft, dright);
+            l = left;
+            r = right;
+            DEAD(left);
+            DEAD(right);
+            res = (sign_ish & oparg) ? PyStackRef_True : PyStackRef_False;
+            // It's always a bool, so we don't care about oparg & 16.
+        }
+
+        // Exact float compared with an exact compact int. Compact ints fit
+        // in a double without loss, so the comparison is exact.
+        op(_COMPARE_OP_FLOAT_LONG, (left, right -- res, l, r)) {
+            PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
+            PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
+
+            STAT_INC(COMPARE_OP, hit);
+            assert(PyFloat_CheckExact(left_o));
+            assert(_PyLong_CheckExactAndCompact(right_o));
+            double dleft = PyFloat_AS_DOUBLE(left_o);
+            double dright = (double)_PyLong_CompactValue((PyLongObject *)right_o);
+            // 1 if NaN, 2 if <, 4 if >, 8 if ==; this matches low four bits of the oparg
+            int sign_ish = COMPARISON_BIT(dleft, dright);
+            l = left;
+            r = right;
+            DEAD(left);
+            DEAD(right);
+            res = (sign_ish & oparg) ? PyStackRef_True : PyStackRef_False;
+            // It's always a bool, so we don't care about oparg & 16.
+        }
+
+        // Exact compact int compared with an exact float.
+        op(_COMPARE_OP_LONG_FLOAT, (left, right -- res, l, r)) {
+            PyObject *left_o = PyStackRef_AsPyObjectBorrow(left);
+            PyObject *right_o = PyStackRef_AsPyObjectBorrow(right);
+
+            STAT_INC(COMPARE_OP, hit);
+            assert(_PyLong_CheckExactAndCompact(left_o));
+            assert(PyFloat_CheckExact(right_o));
+            double dleft = (double)_PyLong_CompactValue((PyLongObject *)left_o);
             double dright = PyFloat_AS_DOUBLE(right_o);
             // 1 if NaN, 2 if <, 4 if >, 8 if ==; this matches low four bits of the oparg
             int sign_ish = COMPARISON_BIT(dleft, dright);
