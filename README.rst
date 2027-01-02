@@ -784,6 +784,30 @@ than 7% were repeated.
 - Noise: the two builds of ``main`` differ by more than 5% in 69 of the 526
   int results. ``sorted(list)`` at 30 bits is one of them.
 
+**Faster sum() of ints**, branch `sum-int-lists`_. This is a small part of the
+change above, prepared for upstream on its own (issue `68264`_). ``sum()`` adds
+the ints of a list or a tuple without calling the iterator for each item. It
+keeps the total in 64 bits, so large totals gain nothing here. It is measured on
+x86-64 Linux against upstream ``a12aaa0``, for 1,000 items:
+
+=============================  ================  ===============
+Benchmark                      GCC 13, PGO, LTO  Clang 23, PGO,
+                                                 LTO, BOLT (as
+                                                 uv)
+=============================  ================  ===============
+``sum(list)``, small ints      3.9x              2.4x
+``sum(list)``, 30-bit ints     3.4x              2.7x
+``sum(list)``, 40-bit ints     1.9x              1.6x
+``sum(list)``, 60-bit ints     0.99x             0.97x
+``sum(list)``, bools           3.8x              2.8x
+``sum(list)``, floats          1.0x              1.0x
+``sum(tuple)``, small ints     3.5x              2.2x
+``sum([1, 2, 3])``             1.3x              1.1x
+``sum(generator)``             1.1x              1.0x
+=============================  ================  ===============
+
+Nothing is clearly slower. ARM, macOS and Windows are not measured.
+
 Longer inputs for PGO training
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -837,6 +861,8 @@ text, the other copyright holders and the history of the software.
 .. _claude/project-thread-67bs20: https://github.com/artemisart/cpython/tree/claude/project-thread-67bs20
 .. _claude/project-thread-dt1vr2: https://github.com/artemisart/cpython/tree/claude/project-thread-dt1vr2
 .. _claude/project-thread-rtf931: https://github.com/artemisart/cpython/tree/claude/project-thread-rtf931
+.. _sum-int-lists: https://github.com/artemisart/cpython/tree/sum-int-lists
+.. _68264: https://github.com/python/cpython/issues/68264
 .. _claude/project-thread-mabujr: https://github.com/artemisart/cpython/tree/claude/project-thread-mabujr
 .. _vec/all: https://github.com/artemisart/cpython/tree/vec/all
 .. _inline-long-from-long-for-iter-range: https://github.com/artemisart/cpython/tree/inline-long-from-long-for-iter-range
