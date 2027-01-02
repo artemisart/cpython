@@ -11,13 +11,14 @@
 #include "pycore_interp.h"        // _PyInterpreterState_GetConfig()
 #include "pycore_import.h"        // _PyImport_LazyImportModuleLevelObject  ()
 #include "pycore_iterobject.h"    // _PyCallIter_NewEx()
+#include "pycore_list.h"          // _PyListIterObject
 #include "pycore_long.h"          // _PyLong_CompactValue
 #include "pycore_modsupport.h"    // _PyArg_NoKwnames()
 #include "pycore_object.h"        // _Py_AddToAllObjects()
 #include "pycore_pyerrors.h"      // _PyErr_NoMemory()
 #include "pycore_pystate.h"       // _PyThreadState_GET()
 #include "pycore_pythonrun.h"     // _Py_SourceAsString()
-#include "pycore_tuple.h"         // _PyTuple_Recycle()
+#include "pycore_tuple.h"         // _PyTupleIterObject, _PyTuple_Recycle()
 
 #include "clinic/bltinmodule.c.h"
 
@@ -2717,6 +2718,84 @@ cs_to_double(CompensatedSum total)
     return total.hi;
 }
 
+/* Add an int or a bool to *total.  Return 0 if the result would overflow. */
+static inline Py_ALWAYS_INLINE int
+sum_add_int(Py_ssize_t *total, PyObject *item)
+{
+    Py_ssize_t b;
+    /* Single digits are common, fast, and cannot overflow on unpacking. */
+    if (_PyLong_IsCompact((PyLongObject *)item)) {
+        b = _PyLong_CompactValue((PyLongObject *)item);
+    }
+    else {
+        int overflow;
+        b = PyLong_AsLongAndOverflow(item, &overflow);
+        if (overflow) {
+            return 0;
+        }
+    }
+    if (*total >= 0 ? (b > PY_SSIZE_T_MAX - *total)
+                    : (b < PY_SSIZE_T_MIN - *total))
+    {
+        return 0;
+    }
+    *total += b;
+    return 1;
+}
+
+#ifndef Py_GIL_DISABLED
+/* If iter is a list or tuple iterator, add its next items to *total without
+   calling it.  Stop before the first item that is not an int or that makes the
+   total overflow.
+
+   Nothing in the loop can run Python code, so the list can't change, and the
+   items don't need new references. */
+static void
+sum_ints_of_sequence(PyObject *iter, Py_ssize_t *total)
+{
+    PyObject **items;
+    Py_ssize_t size, *index;
+    if (Py_IS_TYPE(iter, &PyListIter_Type)) {
+        _PyListIterObject *it = (_PyListIterObject *)iter;
+        if (it->it_seq == NULL) {
+            return;
+        }
+        items = it->it_seq->ob_item;
+        size = PyList_GET_SIZE(it->it_seq);
+        index = &it->it_index;
+    }
+    else if (Py_IS_TYPE(iter, &PyTupleIter_Type)) {
+        _PyTupleIterObject *it = (_PyTupleIterObject *)iter;
+        if (it->it_seq == NULL) {
+            return;
+        }
+        items = it->it_seq->ob_item;
+        size = PyTuple_GET_SIZE(it->it_seq);
+        index = &it->it_index;
+    }
+    else {
+        return;
+    }
+
+    Py_ssize_t sum = *total;
+    Py_ssize_t i = *index;
+    if (i < 0) {
+        /* A list iterator can be exhausted by __setstate__(-1). */
+        return;
+    }
+    for (; i < size; i++) {
+        PyObject *item = items[i];
+        if (!(PyLong_CheckExact(item) || PyBool_Check(item))
+            || !sum_add_int(&sum, item))
+        {
+            break;
+        }
+    }
+    *index = i;
+    *total = sum;
+}
+#endif
+
 /*[clinic input]
 @permit_long_summary
 sum as builtin_sum
@@ -2783,6 +2862,9 @@ builtin_sum_impl(PyObject *module, PyObject *iterable, PyObject *start)
         /* If this already overflowed, don't even enter the loop. */
         if (overflow == 0) {
             Py_SETREF(result, NULL);
+#ifndef Py_GIL_DISABLED
+            sum_ints_of_sequence(iter, &i_result);
+#endif
         }
         while(result == NULL) {
             item = PyIter_Next(iter);
@@ -2792,24 +2874,11 @@ builtin_sum_impl(PyObject *module, PyObject *iterable, PyObject *start)
                     return NULL;
                 return PyLong_FromSsize_t(i_result);
             }
-            if (PyLong_CheckExact(item) || PyBool_Check(item)) {
-                Py_ssize_t b;
-                overflow = 0;
-                /* Single digits are common, fast, and cannot overflow on unpacking. */
-                if (_PyLong_IsCompact((PyLongObject *)item)) {
-                    b = _PyLong_CompactValue((PyLongObject *)item);
-                }
-                else {
-                    b = PyLong_AsLongAndOverflow(item, &overflow);
-                }
-                if (overflow == 0 &&
-                    (i_result >= 0 ? (b <= PY_SSIZE_T_MAX - i_result)
-                                   : (b >= PY_SSIZE_T_MIN - i_result)))
-                {
-                    i_result += b;
-                    Py_DECREF(item);
-                    continue;
-                }
+            if ((PyLong_CheckExact(item) || PyBool_Check(item))
+                && sum_add_int(&i_result, item))
+            {
+                Py_DECREF(item);
+                continue;
             }
             /* Either overflowed or is not an int. Restore real objects and process normally */
             result = PyLong_FromSsize_t(i_result);

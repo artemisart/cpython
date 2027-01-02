@@ -2301,6 +2301,51 @@ class BuiltinTest(ComplexesAreIdenticalMixin, unittest.TestCase):
         self.assertEqual(sum((I(i) for i in range(5)), 1j), complex(10, 1))
         self.assertEqual(I.count, 10)
 
+    def test_sum_ints_of_sequence(self):
+        # sum() adds the ints at the start of a list or a tuple without
+        # calling the iterator.
+        big = 2**62
+        for items in (
+            [1, -2, True, 2**30, -2**40, big, -big],
+            [big, big - 1, 1, 5],  # The total exceeds 64 bits at the third item.
+            [-big, -big, -1, 5],
+            [1, 2**63, 2, -2**100],
+            [1, 2, 0.5, 3, 4],
+            [1, 2, fractions.Fraction(1, 2), 3],
+            [1, 2, 1j, 3],
+        ):
+            # A generator always uses the iterator.
+            expected = sum(x for x in items)
+            for seq in items, tuple(items):
+                with self.subTest(seq=seq):
+                    self.assertEqual(sum(seq), expected)
+                    self.assertIs(type(sum(seq)), type(expected))
+                    it = iter(seq)
+                    next(it)
+                    self.assertEqual(sum(it, items[0]), expected)
+                    self.assertEqual(list(it), [])
+                    self.assertEqual(sum(it), 0)
+
+        # An exhausted iterator.
+        it = iter([1, 2, 3])
+        it.__setstate__(-1)
+        self.assertEqual(sum(it), 0)
+
+        # Other objects see the iterator and the list in the expected state.
+        class Item:
+            def __radd__(self, other):
+                seen.append((other, next(it)))
+                if type(seq) is list:
+                    seq.append(100)
+                return other
+        for cls in list, tuple:
+            with self.subTest(cls=cls):
+                seen = []
+                seq = cls([1, 2, Item(), 3, 4])
+                it = iter(seq)
+                self.assertEqual(sum(it), 107 if cls is list else 7)
+                self.assertEqual(seen, [(3, 3)])
+
     @requires_IEEE_754
     @skip_if_double_rounding
     @support.cpython_only    # Other implementations may choose a different algorithm

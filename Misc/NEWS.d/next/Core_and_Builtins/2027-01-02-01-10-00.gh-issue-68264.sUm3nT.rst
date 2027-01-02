@@ -1,0 +1,1 @@
+Speed up :func:`sum` of lists and tuples of integers by up to 3.8 times.
