@@ -1315,7 +1315,8 @@ dummy_func(
         op(_GUARD_NOS_DICT_STORE_SUBSCRIPT, (unused, nos, unused -- unused, nos, unused)) {
             PyObject *o = PyStackRef_AsPyObjectBorrow(nos);
             DEOPT_IF(!Py_TYPE(o)->tp_as_mapping);
-            DEOPT_IF(Py_TYPE(o)->tp_as_mapping->mp_ass_subscript != _PyDict_StoreSubscript);
+            DEOPT_IF(!_PyDict_IsStoreSubscriptSlot(
+                Py_TYPE(o)->tp_as_mapping->mp_ass_subscript));
         }
 
         op(_GUARD_TOS_ANY_DICT, (tos -- tos)) {
@@ -1479,7 +1480,8 @@ dummy_func(
 
         op(_STORE_SUBSCR_DICT, (value, dict_st, sub -- st)) {
             PyObject *dict = PyStackRef_AsPyObjectBorrow(dict_st);
-            assert(Py_TYPE(dict)->tp_as_mapping->mp_ass_subscript == _PyDict_StoreSubscript);
+            assert(_PyDict_IsStoreSubscriptSlot(
+                Py_TYPE(dict)->tp_as_mapping->mp_ass_subscript));
             STAT_INC(STORE_SUBSCR, hit);
             int err = _PyDict_SetItem_Take2((PyDictObject *)dict,
                                             PyStackRef_AsPyObjectSteal(sub),
@@ -1494,7 +1496,8 @@ dummy_func(
 
         tier2 op(_STORE_SUBSCR_DICT_KNOWN_HASH, (value, dict_st, sub, hash/4 -- st)) {
             PyObject *dict = PyStackRef_AsPyObjectBorrow(dict_st);
-            assert(Py_TYPE(dict)->tp_as_mapping->mp_ass_subscript == _PyDict_StoreSubscript);
+            assert(_PyDict_IsStoreSubscriptSlot(
+                Py_TYPE(dict)->tp_as_mapping->mp_ass_subscript));
             STAT_INC(STORE_SUBSCR, hit);
             int err = _PyDict_SetItem_Take2_KnownHash((PyDictObject *)dict,
                                                 PyStackRef_AsPyObjectSteal(sub),
