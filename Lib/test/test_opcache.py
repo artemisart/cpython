@@ -1709,24 +1709,36 @@ class TestSpecializer(TestBase):
         self.assert_specialized(inplace_true_div, "BINARY_OP_EXTEND")
         self.assert_no_opcode(inplace_true_div, "BINARY_OP")
 
-        # Zero divisors and NaN operands must take the generic path and
-        # deoptimize the instruction.
+        # Zero divisors must take the generic path and deoptimize the
+        # instruction.  @reset_code gives each helper a fresh
+        # code object so the adaptive counters start from scratch when the
+        # test runs again in the same process (e.g. under -R).
+        @reset_code
         def div_by(b):
             return 1.0 / b
 
+        @reset_code
         def inplace_div_by(b):
             a = 1.0
             a /= b
             return a
 
+        # NaN operands propagate NaN through the specialized action (IEEE
+        # division does not raise), so the site stays specialized.
+        @reset_code
         def nan_lhs(a):
             return a / 2.0
+
+        @reset_code
+        def nan_rhs(b):
+            return 2.0 / b
 
         for _ in range(threshold):
             self.assertEqual(div_by(2.0), 0.5)
             self.assertEqual(inplace_div_by(2.0), 0.5)
             self.assertEqual(nan_lhs(2.0), 1.0)
-        for func in div_by, inplace_div_by, nan_lhs:
+            self.assertEqual(nan_rhs(2.0), 1.0)
+        for func in div_by, inplace_div_by, nan_lhs, nan_rhs:
             self.assert_specialized(func, "BINARY_OP_EXTEND")
 
         nan = float('nan')
@@ -1736,12 +1748,18 @@ class TestSpecializer(TestBase):
                 self.assertRaises(ZeroDivisionError, func, -0.0)
             got = nan_lhs(nan)
             self.assertNotEqual(got, got)
-        for func in div_by, inplace_div_by, nan_lhs:
+            got = nan_rhs(nan)
+            self.assertNotEqual(got, got)
+        for func in div_by, inplace_div_by:
             self.assert_no_opcode(func, "BINARY_OP_EXTEND")
+        for func in nan_lhs, nan_rhs:
+            self.assert_specialized(func, "BINARY_OP_EXTEND")
+            self.assert_no_opcode(func, "BINARY_OP")
 
         class MyFloat(float):
             pass
 
+        @reset_code
         def div_sub(a, b):
             return a / b
 
@@ -1810,17 +1828,21 @@ class TestSpecializer(TestBase):
             self.assert_no_opcode(func, "BINARY_OP")
 
         # Zero divisors must keep raising ZeroDivisionError.
+        @reset_code
         def div_by(b):
             return 100 // b
 
+        @reset_code
         def inplace_div_by(b):
             a = 100
             a //= b
             return a
 
+        @reset_code
         def mod_by(b):
             return 100 % b
 
+        @reset_code
         def inplace_mod_by(b):
             a = 100
             a %= b
@@ -1843,15 +1865,19 @@ class TestSpecializer(TestBase):
         # Non-compact operands must take the generic path and deoptimize.
         big = 1 << bits
 
+        @reset_code
         def div_big_rhs(b):
             return 100 // b
 
+        @reset_code
         def mod_big_rhs(b):
             return 100 % b
 
+        @reset_code
         def div_big_lhs(a):
             return a // 7
 
+        @reset_code
         def mod_big_lhs(a):
             return a % 7
 
@@ -1879,15 +1905,19 @@ class TestSpecializer(TestBase):
         class MyInt(int):
             pass
 
+        @reset_code
         def div_bool(a, b):
             return a // b
 
+        @reset_code
         def mod_bool(a, b):
             return a % b
 
+        @reset_code
         def div_sub(a, b):
             return a // b
 
+        @reset_code
         def mod_sub(a, b):
             return a % b
 
@@ -2554,6 +2584,80 @@ class TestSpecializer(TestBase):
             self.assertEqual(a['x'], 7)
 
         store_subscr_dict_subclass_mutate_setitem()
+
+        # A hot delete-only subclass that later gains a __setitem__ override
+        # must deoptimize the store and call the override; removing the
+        # override lets the store specialize again.
+        @reset_code
+        def store_subscr_delitem_only_then_setitem():
+            class DDel(dict):
+                def __delitem__(self, key):
+                    dict.__delitem__(self, key)
+
+            def setitem(self, key, value):
+                dict.__setitem__(self, key, value * 2)
+
+            threshold = _testinternalcapi.SPECIALIZATION_THRESHOLD
+            cooldown = _testinternalcapi.SPECIALIZATION_COOLDOWN
+            a = DDel()
+            for i in range(threshold + cooldown):
+                if i == threshold:
+                    self.assert_specialized(
+                        store_subscr_delitem_only_then_setitem,
+                        "STORE_SUBSCR_DICT")
+                    DDel.__setitem__ = setitem
+                a['x'] = 21 if i >= threshold else i
+                self.assertEqual(a['x'], 42 if i >= threshold else i)
+            self.assert_no_opcode(store_subscr_delitem_only_then_setitem,
+                                  "STORE_SUBSCR_DICT")
+            self.assert_specialized(store_subscr_delitem_only_then_setitem,
+                                    "STORE_SUBSCR")
+            del DDel.__setitem__
+            for i in range(threshold + cooldown):
+                a['x'] = 7
+            self.assertEqual(a['x'], 7)
+            self.assert_specialized(store_subscr_delitem_only_then_setitem,
+                                    "STORE_SUBSCR_DICT")
+
+        store_subscr_delitem_only_then_setitem()
+
+        # Same, but the __setitem__ override is added on the base class of
+        # the hot subclass.
+        @reset_code
+        def store_subscr_delitem_only_base_mutation():
+            class BaseDel(dict):
+                def __delitem__(self, key):
+                    dict.__delitem__(self, key)
+
+            class SubDel(BaseDel):
+                pass
+
+            def setitem(self, key, value):
+                dict.__setitem__(self, key, value * 3)
+
+            threshold = _testinternalcapi.SPECIALIZATION_THRESHOLD
+            cooldown = _testinternalcapi.SPECIALIZATION_COOLDOWN
+            a = SubDel()
+            for i in range(threshold + cooldown):
+                if i == threshold:
+                    self.assert_specialized(
+                        store_subscr_delitem_only_base_mutation,
+                        "STORE_SUBSCR_DICT")
+                    BaseDel.__setitem__ = setitem
+                a['x'] = 7 if i >= threshold else i
+                self.assertEqual(a['x'], 21 if i >= threshold else i)
+            self.assert_no_opcode(store_subscr_delitem_only_base_mutation,
+                                  "STORE_SUBSCR_DICT")
+            self.assert_specialized(store_subscr_delitem_only_base_mutation,
+                                    "STORE_SUBSCR")
+            del BaseDel.__setitem__
+            for i in range(threshold + cooldown):
+                a['x'] = 7
+            self.assertEqual(a['x'], 7)
+            self.assert_specialized(store_subscr_delitem_only_base_mutation,
+                                    "STORE_SUBSCR_DICT")
+
+        store_subscr_delitem_only_base_mutation()
 
     @cpython_only
     @requires_specialization

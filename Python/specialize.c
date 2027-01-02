@@ -2236,12 +2236,9 @@ compactlongs_mod(PyObject *lhs, PyObject *rhs)
 static inline int
 float_float_guard(PyObject *lhs, PyObject *rhs)
 {
-    return (
-        PyFloat_CheckExact(lhs) &&
-        !isnan(PyFloat_AS_DOUBLE(lhs)) &&
-        PyFloat_CheckExact(rhs) &&
-        !isnan(PyFloat_AS_DOUBLE(rhs))
-    );
+    /* NaN operands need no special guard: IEEE division propagates NaN
+       without raising, exactly like Python's float division. */
+    return PyFloat_CheckExact(lhs) && PyFloat_CheckExact(rhs);
 }
 
 static inline int
@@ -2344,7 +2341,7 @@ static _PyBinaryOpSpecializationDescr binaryop_extend_descrs[] = {
     {NB_REMAINDER, compactlongs_nonzero_rhs_guard, compactlongs_mod, &PyLong_Type, 0, NULL, NULL},
     {NB_INPLACE_REMAINDER, compactlongs_nonzero_rhs_guard, compactlongs_mod, &PyLong_Type, 0, NULL, NULL},
 
-    /* float-float arithmetic: guards also check for NaN and zero divisors. */
+    /* float-float true division: the guard also rejects zero divisors. */
     {NB_TRUE_DIVIDE, nonzero_float_float_guard, float_float_true_div, &PyFloat_Type, 1, NULL, NULL},
     {NB_INPLACE_TRUE_DIVIDE, nonzero_float_float_guard, float_float_true_div, &PyFloat_Type, 1, NULL, NULL},
 
