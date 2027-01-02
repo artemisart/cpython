@@ -9535,9 +9535,10 @@ error:
 #endif /* defined(HAVE_OPENPTY) || defined(HAVE__GETPTY) || defined(HAVE_DEV_PTMX) */
 
 
-#if defined(HAVE_SETSID) && defined(TIOCSCTTY)
+#if defined(HAVE_SETSID) && (defined(TIOCSCTTY) || \
+    (defined(_AIX) && defined(HAVE_TTYNAME_R)))
 #define HAVE_FALLBACK_LOGIN_TTY 1
-#endif /* defined(HAVE_SETSID) && defined(TIOCSCTTY) */
+#endif
 
 #if defined(HAVE_LOGIN_TTY) || defined(HAVE_FALLBACK_LOGIN_TTY)
 /*[clinic input]
@@ -9569,9 +9570,25 @@ os_login_tty_impl(PyObject *module, int fd)
     }
 
     /* The tty becomes the controlling terminal. */
+#ifdef TIOCSCTTY
     if (ioctl(fd, TIOCSCTTY, (char *)NULL) == -1) {
         return posix_error();
     }
+#else
+    /* On AIX, a session leader acquires the controlling terminal by
+       opening it without O_NOCTTY. */
+    char name[MAXPATHLEN + 1];
+    int err = ttyname_r(fd, name, sizeof(name));
+    if (err != 0) {
+        errno = err;
+        return posix_error();
+    }
+    int tmpfd = open(name, O_RDWR);
+    if (tmpfd == -1) {
+        return posix_error();
+    }
+    close(tmpfd);
+#endif
 
     /* The tty becomes stdin/stdout/stderr */
     if (dup2(fd, 0) == -1 || dup2(fd, 1) == -1 || dup2(fd, 2) == -1) {
@@ -14566,7 +14583,7 @@ conv_confname(PyObject *module, PyObject *arg, int *valuep, const char *tablenam
 
 
 #if defined(HAVE_FPATHCONF) || defined(HAVE_PATHCONF)
-static struct constdef  posix_constants_pathconf[] = {
+static const struct constdef posix_constants_pathconf[] = {
 #ifdef _PC_ABI_AIO_XFER_MAX
     {"PC_ABI_AIO_XFER_MAX",     _PC_ABI_AIO_XFER_MAX},
 #endif
@@ -14725,7 +14742,7 @@ os_pathconf_impl(PyObject *module, path_t *path, int name)
 #endif /* HAVE_PATHCONF */
 
 #ifdef HAVE_CONFSTR
-static struct constdef posix_constants_confstr[] = {
+static const struct constdef posix_constants_confstr[] = {
 #ifdef _CS_ARCHITECTURE
     {"CS_ARCHITECTURE", _CS_ARCHITECTURE},
 #endif
@@ -14939,7 +14956,7 @@ finally:
 
 
 #ifdef HAVE_SYSCONF
-static struct constdef posix_constants_sysconf[] = {
+static const struct constdef posix_constants_sysconf[] = {
 #ifdef _SC_2_CHAR_TERM
     {"SC_2_CHAR_TERM",  _SC_2_CHAR_TERM},
 #endif
@@ -15465,7 +15482,7 @@ os_sysconf_impl(PyObject *module, int name)
 
 
 static int
-setup_confname_table(struct constdef *table, size_t tablesize,
+setup_confname_table(const struct constdef *table, size_t tablesize,
                      const char *tablename, PyObject *module)
 {
     PyObject *d = PyDict_New();

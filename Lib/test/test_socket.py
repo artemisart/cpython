@@ -602,51 +602,39 @@ class ThreadedRDSSocketTest(SocketRDSTest, ThreadableTest):
           'VSOCK sockets required for this test.')
 @unittest.skipIf(get_cid() == getattr(socket, 'VMADDR_CID_HOST', 2),
                  "This test can only be run on a virtual guest.")
-class ThreadedVSOCKSocketStreamTest(unittest.TestCase, ThreadableTest):
-
-    def __init__(self, methodName='runTest'):
-        unittest.TestCase.__init__(self, methodName=methodName)
-        ThreadableTest.__init__(self)
+class ThreadedVSOCKSocketStreamTest(unittest.TestCase):
 
     def setUp(self):
         self.serv = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
         self.addCleanup(self.serv.close)
-        cid = get_cid()
-        if cid in (socket.VMADDR_CID_HOST, socket.VMADDR_CID_ANY):
-            cid = socket.VMADDR_CID_LOCAL
-        try:
-            self.serv.bind((cid, VSOCKPORT))
-        except OSError as exc:
-            if exc.errno == errno.EADDRNOTAVAIL:
-                self.skipTest(f"bind() failed with {exc!r}")
-            else:
-                raise
-        self.serv.listen()
-        self.serverExplicitReady()
-        self.serv.settimeout(support.LOOPBACK_TIMEOUT)
-        self.conn, self.connaddr = self.serv.accept()
-        self.addCleanup(self.conn.close)
-
-    def clientSetUp(self):
-        time.sleep(0.1)
         self.cli = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
         self.addCleanup(self.cli.close)
         cid = get_cid()
         if cid in (socket.VMADDR_CID_HOST, socket.VMADDR_CID_ANY):
             # gh-119461: Use the local communication address (loopback)
             cid = socket.VMADDR_CID_LOCAL
-        self.cli.connect((cid, VSOCKPORT))
+        try:
+            self.serv.bind((cid, VSOCKPORT))
+            self.serv.listen()
+            self.cli.connect((cid, VSOCKPORT))
+        except OSError as exc:
+            # gh-158883: Without VSOCK loopback, bind() or connect() fails.
+            if exc.errno in (errno.EADDRNOTAVAIL, errno.ENODEV):
+                self.skipTest(repr(exc))
+            else:
+                raise
+        self.serv.settimeout(support.LOOPBACK_TIMEOUT)
+        self.conn, self.connaddr = self.serv.accept()
+        self.addCleanup(self.conn.close)
+        self.conn.settimeout(support.LOOPBACK_TIMEOUT)
 
     def testStream(self):
+        self.cli.send(MSG)
         try:
             msg = self.conn.recv(1024)
         except PermissionError as exc:
             self.skipTest(repr(exc))
         self.assertEqual(msg, MSG)
-
-    def _testStream(self):
-        self.cli.send(MSG)
-        self.cli.close()
 
 class SocketConnectedTest(ThreadedTCPSocketTest):
     """Socket tests for client-server connection.
@@ -6198,6 +6186,13 @@ class NetworkConnectionNoServer(unittest.TestCase):
         with self.assertRaises(OSError) as cm:
             cli.connect((HOST, port))
         self.assertEqual(cm.exception.errno, errno.ECONNREFUSED)
+
+    def test_create_connection_port_out_of_range(self):
+        # gh-68357: out-of-range ports are not truncated by getaddrinfo().
+        for port in (-1, 0x10000, 0x10000 + 80, -2**1000, 2**1000):
+            with self.subTest(port=port):
+                with self.assertRaises(OverflowError):
+                    socket.create_connection((HOST, port))
 
     @socket_helper.skip_if_tcp_blackhole
     def test_create_connection(self):

@@ -4575,7 +4575,7 @@ unicode_decode_call_errorhandler_writer(
  *     everything else (i.e. +\~ and non-printing codes 0-8 11-12 14-31 127)
  */
 
-static
+static const
 char utf7_category[128] = {
 /* nul soh stx etx eot enq ack bel bs  ht  nl  vt  np  cr  so  si  */
     3,  3,  3,  3,  3,  3,  3,  3,  3,  2,  2,  3,  3,  2,  3,  3,
@@ -5147,30 +5147,6 @@ utf8_count_codepoints(const unsigned char *s, const unsigned char *end)
 static Py_ssize_t
 ascii_decode(const char *start, const char *end, Py_UCS1 *dest)
 {
-#if SIZEOF_SIZE_T <= SIZEOF_VOID_P
-    if (_Py_IS_ALIGNED(start, ALIGNOF_SIZE_T)
-        && _Py_IS_ALIGNED(dest, ALIGNOF_SIZE_T))
-    {
-        /* Fast path, see in STRINGLIB(utf8_decode) for
-           an explanation. */
-        const char *p = start;
-        Py_UCS1 *q = dest;
-        while (p + SIZEOF_SIZE_T <= end) {
-            size_t value = *(const size_t *) p;
-            if (value & ASCII_CHAR_MASK)
-                break;
-            *((size_t *)q) = value;
-            p += SIZEOF_SIZE_T;
-            q += SIZEOF_SIZE_T;
-        }
-        while (p < end) {
-            if ((unsigned char)*p & 0x80)
-                break;
-            *q++ = *p++;
-        }
-        return p - start;
-    }
-#endif
     Py_ssize_t pos = find_first_nonascii((const unsigned char*)start,
                                          (const unsigned char*)end);
     memcpy(dest, start, pos);
