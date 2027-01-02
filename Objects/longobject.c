@@ -1016,25 +1016,80 @@ store_u64(unsigned char *p, uint64_t w, int little_endian)
     memcpy(p, &w, sizeof(w));
 }
 
-/* Convert the first groups of 15 bytes of a non-negative number, starting
-   at its least significant byte, to 4 digits each. Return the number of
-   bytes used. 15 bytes are exactly 4 digits, and are taken in two 8-byte
-   loads that overlap by one byte. */
-static Py_NO_INLINE size_t
-bytes_to_digits(digit *d, const unsigned char *p, size_t n, int little_endian)
+/* 15 bytes are exactly 4 digits.  The next two functions convert such groups,
+   starting with the least significant one, in two parts: the low 8 bytes and
+   the high 7 bytes.  They return the number of groups.  If negative is true,
+   they also negate the number; *carry is then the carry of the 2's-comp
+   computation, before the first and after the last group. */
+#define LOW_56_BITS 0xffffffffffffffULL
+
+static inline void
+negate_group(uint64_t *lo, uint64_t *hi, unsigned int *carry)
 {
-    const int incr = little_endian ? 1 : -1;
-    size_t i;
-    for (i = 0; i + 15 <= n; i += 15, p += 15 * incr, d += 4) {
-        const unsigned char *q = little_endian ? p : p - 7;
-        uint64_t lo = load_u64(q, little_endian);
-        uint64_t hi = load_u64(q + 7 * incr, little_endian);
+    *lo = ~*lo + *carry;
+    *carry = *carry && *lo == 0;
+    *hi = (*hi ^ LOW_56_BITS) + *carry;
+    *carry = (unsigned int)(*hi >> 56);
+    *hi &= LOW_56_BITS;
+}
+
+/* Convert the n bytes that start at p, the least significant one. */
+static Py_NO_INLINE size_t
+bytes_to_digit_groups(digit *d, const unsigned char *p, size_t n,
+                      int little_endian, int negative, unsigned int *carry)
+{
+    size_t ngroups = n / 15;
+    for (size_t i = 0; i < ngroups; i++, d += 4) {
+        uint64_t lo, hi;
+        if (little_endian) {
+            lo = load_u64(p, 1);
+            hi = load_u64(p + 7, 1) >> 8;
+            p += 15;
+        }
+        else {
+            lo = load_u64(p - 7, 0);
+            hi = load_u64(p - 14, 0) >> 8;
+            p -= 15;
+        }
+        if (negative) {
+            negate_group(&lo, &hi, carry);
+        }
         d[0] = (digit)(lo & PyLong_MASK);
         d[1] = (digit)((lo >> 30) & PyLong_MASK);
-        d[2] = (digit)((hi >> 4) & PyLong_MASK);
-        d[3] = (digit)(hi >> 34);
+        d[2] = (digit)((lo >> 60) | ((hi << 4) & PyLong_MASK));
+        d[3] = (digit)(hi >> 26);
     }
-    return i;
+    return ngroups;
+}
+
+/* Convert digits to at most n bytes that start at p, the least significant
+   one.  Leave at least one digit.  Each group writes 16 bytes: the last one is
+   overwritten later. */
+static Py_NO_INLINE size_t
+digit_groups_to_bytes(const digit *d, Py_ssize_t ndigits, unsigned char *p,
+                      size_t n, int little_endian, int negative,
+                      unsigned int *carry)
+{
+    size_t ngroups = Py_MIN((size_t)(ndigits - 1) / 4, (n - 1) / 15);
+    for (size_t i = 0; i < ngroups; i++, d += 4) {
+        uint64_t lo = (uint64_t)d[0] | (uint64_t)d[1] << 30
+                      | (uint64_t)d[2] << 60;
+        uint64_t hi = (uint64_t)d[2] >> 4 | (uint64_t)d[3] << 26;
+        if (negative) {
+            negate_group(&lo, &hi, carry);
+        }
+        if (little_endian) {
+            store_u64(p, lo, 1);
+            store_u64(p + 8, hi, 1);
+            p += 15;
+        }
+        else {
+            store_u64(p - 7, lo, 0);
+            store_u64(p - 15, hi, 0);
+            p -= 15;
+        }
+    }
+    return ngroups;
 }
 #endif
 
@@ -1109,10 +1164,14 @@ _PyLong_FromByteArray(const unsigned char* bytes, size_t n,
 
         i = 0;
 #if PYLONG_BITS_IN_DIGIT == 30
-        if (!is_signed && numsignificantbytes >= 15) {
-            i = bytes_to_digits(v->long_value.ob_digit, pstartbyte,
-                                numsignificantbytes, little_endian);
-            idigit = i / 15 * 4;
+        if (numsignificantbytes >= 15) {
+            unsigned int group_carry = 1;
+            size_t ngroups = bytes_to_digit_groups(
+                v->long_value.ob_digit, p, numsignificantbytes,
+                little_endian, is_signed, &group_carry);
+            carry = group_carry;
+            idigit = ngroups * 4;
+            i = ngroups * 15;
             p += (Py_ssize_t)i * incr;
         }
 #endif
@@ -1214,27 +1273,15 @@ _PyLong_AsByteArray(PyLongObject* v,
     carry = do_twos_comp ? 1 : 0;
     i = 0;
 #if PYLONG_BITS_IN_DIGIT == 30
-    if (ndigits > 4 && !do_twos_comp) {
-        /* 4 digits are exactly 15 bytes, so no bits carry over to the next
-           group.  Each group is stored as two 8-byte words, the second of
-           which spills one byte into the next group (it is overwritten
-           later; the 16 bytes of room are checked here). */
-        const digit *d = v->long_value.ob_digit;
-        for (; i + 4 < ndigits && j + 16 <= n; i += 4, j += 15) {
-            uint64_t lo = (uint64_t)d[i] | (uint64_t)d[i+1] << 30
-                          | (uint64_t)d[i+2] << 60;
-            uint64_t hi = (uint64_t)(d[i+2] >> 4) | (uint64_t)d[i+3] << 26;
-            if (little_endian) {
-                store_u64(p, lo, 1);
-                store_u64(p + 8, hi, 1);
-                p += 15;
-            }
-            else {
-                store_u64(p - 7, lo, 0);
-                store_u64(p - 15, hi, 0);
-                p -= 15;
-            }
-        }
+    if (ndigits > 4 && n >= 16) {
+        unsigned int group_carry = carry;
+        size_t ngroups = digit_groups_to_bytes(
+            v->long_value.ob_digit, ndigits, p, n,
+            little_endian, do_twos_comp, &group_carry);
+        carry = group_carry;
+        i = ngroups * 4;
+        j = ngroups * 15;
+        p += (Py_ssize_t)j * pincr;
     }
 #endif
     for (; i < ndigits; ++i) {
