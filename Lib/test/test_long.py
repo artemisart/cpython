@@ -1482,6 +1482,35 @@ class LongTest(unittest.TestCase):
         self.assertEqual((0).to_bytes(1, SubStr('big')), b'\x00')
         self.assertEqual((0).to_bytes(0, SubStr('little')), b'')
 
+    def test_to_bytes_from_bytes_groups(self):
+        # Both convert groups of 15 bytes (4 digits) at once.  Compare with
+        # hexadecimal for lengths around the groups.  Negative powers of two
+        # have a carry that runs through all lower groups.
+        numbers = []
+        for bits in *range(113, 130), *range(233, 250), 480, 1000:
+            numbers += [1 << bits, (1 << bits) - 1, random.getrandbits(bits),
+                        1 << bits | 1 << bits // 2]
+        for x in numbers:
+            for x in x, -x:
+                size = (x if x >= 0 else ~x).bit_length() // 8 + 1
+                for n in *range(size, size + 17), 2 * size:
+                    big = bytes.fromhex(f'{x % (1 << 8 * n):0{2 * n}x}')
+                    little = big[::-1]
+                    self.assertEqual(x.to_bytes(n, 'big', signed=True), big)
+                    self.assertEqual(x.to_bytes(n, 'little', signed=True),
+                                     little)
+                    self.assertEqual(int.from_bytes(big, 'big', signed=True), x)
+                    self.assertEqual(
+                        int.from_bytes(little, 'little', signed=True), x)
+                    unsigned = int(big.hex(), 16)
+                    self.assertEqual(int.from_bytes(big, 'big'), unsigned)
+                    self.assertEqual(int.from_bytes(little, 'little'), unsigned)
+                    self.assertEqual(unsigned.to_bytes(n, 'big'), big)
+                    self.assertEqual(unsigned.to_bytes(n, 'little'), little)
+                for order in 'big', 'little':
+                    with self.assertRaises(OverflowError):
+                        x.to_bytes(size - 1, order, signed=True)
+
     def test_from_bytes(self):
         def check(tests, byteorder, signed=False):
             def equivalent_python(byte_array, byteorder, signed=False):
