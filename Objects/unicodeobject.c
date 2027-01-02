@@ -12268,6 +12268,12 @@ unicode_islower_impl(PyObject *self)
     const void *data;
     int cased;
 
+    /* ASCII strings: same as bytes */
+    if (PyUnicode_IS_ASCII(self)) {
+        return _Py_bytes_islower((const char *)PyUnicode_DATA(self),
+                               PyUnicode_GET_LENGTH(self));
+    }
+
     length = PyUnicode_GET_LENGTH(self);
     kind = PyUnicode_KIND(self);
     data = PyUnicode_DATA(self);
@@ -12310,6 +12316,12 @@ unicode_isupper_impl(PyObject *self)
     int kind;
     const void *data;
     int cased;
+
+    /* ASCII strings: same as bytes */
+    if (PyUnicode_IS_ASCII(self)) {
+        return _Py_bytes_isupper((const char *)PyUnicode_DATA(self),
+                               PyUnicode_GET_LENGTH(self));
+    }
 
     length = PyUnicode_GET_LENGTH(self);
     kind = PyUnicode_KIND(self);
@@ -12447,6 +12459,12 @@ unicode_isalpha_impl(PyObject *self)
     int kind;
     const void *data;
 
+    /* ASCII strings: same as bytes */
+    if (PyUnicode_IS_ASCII(self)) {
+        return _Py_bytes_isalpha((const char *)PyUnicode_DATA(self),
+                               PyUnicode_GET_LENGTH(self));
+    }
+
     length = PyUnicode_GET_LENGTH(self);
     kind = PyUnicode_KIND(self);
     data = PyUnicode_DATA(self);
@@ -12484,6 +12502,12 @@ unicode_isalnum_impl(PyObject *self)
     int kind;
     const void *data;
     Py_ssize_t len, i;
+
+    /* ASCII strings: same as bytes */
+    if (PyUnicode_IS_ASCII(self)) {
+        return _Py_bytes_isalnum((const char *)PyUnicode_DATA(self),
+                               PyUnicode_GET_LENGTH(self));
+    }
 
     kind = PyUnicode_KIND(self);
     data = PyUnicode_DATA(self);
@@ -12524,6 +12548,12 @@ unicode_isdecimal_impl(PyObject *self)
     int kind;
     const void *data;
 
+    /* ASCII strings: same as bytes */
+    if (PyUnicode_IS_ASCII(self)) {
+        return _Py_bytes_isdigit((const char *)PyUnicode_DATA(self),
+                               PyUnicode_GET_LENGTH(self));
+    }
+
     length = PyUnicode_GET_LENGTH(self);
     kind = PyUnicode_KIND(self);
     data = PyUnicode_DATA(self);
@@ -12560,6 +12590,12 @@ unicode_isdigit_impl(PyObject *self)
     Py_ssize_t i, length;
     int kind;
     const void *data;
+
+    /* ASCII strings: same as bytes */
+    if (PyUnicode_IS_ASCII(self)) {
+        return _Py_bytes_isdigit((const char *)PyUnicode_DATA(self),
+                               PyUnicode_GET_LENGTH(self));
+    }
 
     length = PyUnicode_GET_LENGTH(self);
     kind = PyUnicode_KIND(self);
@@ -12695,6 +12731,12 @@ unicode_isprintable_impl(PyObject *self)
     Py_ssize_t i, length;
     int kind;
     const void *data;
+
+    /* ASCII strings: same as bytes */
+    if (PyUnicode_IS_ASCII(self)) {
+        return _Py_bytes_isprintable((const char *)PyUnicode_DATA(self),
+                               PyUnicode_GET_LENGTH(self));
+    }
 
     length = PyUnicode_GET_LENGTH(self);
     kind = PyUnicode_KIND(self);
@@ -13591,6 +13633,14 @@ static PyObject *
 unicode_swapcase_impl(PyObject *self)
 /*[clinic end generated code: output=5d28966bf6d7b2af input=85bc39a9b4e8ee91]*/
 {
+    if (PyUnicode_IS_ASCII(self)) {
+        PyObject *res = PyUnicode_New(PyUnicode_GET_LENGTH(self), 127);
+        if (res != NULL) {
+            _Py_bytes_swapcase(PyUnicode_DATA(res), PyUnicode_DATA(self),
+                               PyUnicode_GET_LENGTH(self));
+        }
+        return res;
+    }
     return case_operation(self, do_swapcase);
 }
 

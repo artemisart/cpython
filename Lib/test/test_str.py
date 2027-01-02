@@ -11,6 +11,7 @@ import datetime
 import itertools
 import operator
 import pickle
+import string
 import struct
 import sys
 import textwrap
@@ -890,6 +891,39 @@ class StrTest(string_tests.StringLikeTest,
         self.assertFalse("[".isidentifier())
         self.assertFalse("©".isidentifier())
         self.assertFalse("0".isidentifier())
+
+    def test_ascii_checks_and_swapcase(self):
+        # ASCII strings have their own path.  Check each ASCII character in
+        # ASCII strings, and in longer ones that also have a non-ASCII letter.
+        lower = set(string.ascii_lowercase)
+        upper = set(string.ascii_uppercase)
+        digits = set(string.digits)
+        printable = {chr(c) for c in range(0x20, 0x7f)}
+        swapped = str.maketrans(
+            string.ascii_letters + '\xe9\u0101\U00010428',
+            string.ascii_uppercase + string.ascii_lowercase
+            + '\xc9\u0100\U00010400')
+        for c in map(chr, range(128)):
+            for filler in '', 'a', 'A', '0', ' ', '!':
+                for letter in '', '\xe9', '\u0101', '\U00010428':
+                    text = filler * 20 + c + filler * 20 + letter
+                    chars = set(text) - {letter}
+                    has_lower = bool(chars & lower or letter)
+                    has_upper = bool(chars & upper)
+                    self.assertIs(text.isalpha(), chars <= lower | upper, text)
+                    self.assertIs(text.isalnum(),
+                                  chars <= lower | upper | digits, text)
+                    self.assertIs(text.isdigit(),
+                                  chars <= digits and not letter, text)
+                    self.assertIs(text.isdecimal(),
+                                  chars <= digits and not letter, text)
+                    self.assertIs(text.isprintable(), chars <= printable, text)
+                    self.assertIs(text.islower(),
+                                  has_lower and not has_upper, text)
+                    self.assertIs(text.isupper(),
+                                  has_upper and not has_lower, text)
+                    self.assertEqual(text.swapcase(),
+                                     text.translate(swapped))
 
     def test_isprintable(self):
         self.assertTrue("".isprintable())
