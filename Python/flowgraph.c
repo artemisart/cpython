@@ -2760,10 +2760,6 @@ insert_superinstructions(cfg_builder *g)
                         case LOAD_FAST:
                             make_super_instruction(inst, &b->b_instr[i + 1], STORE_FAST_LOAD_FAST);
                             break;
-                        case LOAD_FAST_BORROW:
-                            make_super_instruction(inst, &b->b_instr[i + 1],
-                                                   STORE_FAST_LOAD_FAST_BORROW);
-                            break;
                         case STORE_FAST:
                             make_super_instruction(inst, &b->b_instr[i + 1], STORE_FAST_STORE_FAST);
                             break;
@@ -3022,12 +3018,11 @@ optimize_load_fast(cfg_builder *g)
                     break;
                 }
 
-                case STORE_FAST_LOAD_FAST:
-                case STORE_FAST_LOAD_FAST_BORROW: {
+                case STORE_FAST_LOAD_FAST: {
                     // STORE_FAST
                     ref r = ref_stack_pop(&refs);
                     store_local(instr_flags, &refs, oparg >> 4, r);
-                    // LOAD_FAST or LOAD_FAST_BORROW
+                    // LOAD_FAST
                     PUSH_REF(i, oparg & 15);
                     break;
                 }
@@ -4223,11 +4218,9 @@ _PyCfg_OptimizedCfgToInstructionSequence(cfg_builder *g,
     RETURN_IF_ERROR(optimize_load_fast(g));
 
     /* Superinstructions are inserted after optimize_load_fast() so that a
-     * LOAD_FAST which can be borrowed is converted to LOAD_FAST_BORROW and
-     * fused as such (into STORE_FAST_LOAD_FAST_BORROW or
-     * LOAD_FAST_BORROW_LOAD_FAST_BORROW) instead of being fused into a
-     * strong-reference variant. Fusing adjacent instructions does not change
-     * which references are borrowed. */
+     * LOAD_FAST which can be borrowed is converted to LOAD_FAST_BORROW
+     * instead of being fused into a STORE_FAST_LOAD_FAST. Fusing adjacent
+     * instructions does not change which references are borrowed. */
     RETURN_IF_ERROR(insert_superinstructions(g));
 
     /* Can't modify the bytecode after computing jump offsets. */

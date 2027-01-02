@@ -236,16 +236,12 @@ def generate_expansion_table(analysis: Analysis, out: CWriter) -> None:
         expansions: list[tuple[str, str, int]] = []  # [(name, size, offset), ...]
         if inst.is_super():
             pieces = inst.name.split("_")
-            # The two constituent instructions need not have the same number
-            # of words (e.g. STORE_FAST + LOAD_FAST_BORROW), so split where
-            # both halves are instructions.
-            for i in range(1, len(pieces)):
-                name1 = "_".join(pieces[:i])
-                name2 = "_".join(pieces[i:])
-                if name1 in analysis.instructions and name2 in analysis.instructions:
-                    break
-            else:
-                assert False, f"{inst.name} doesn't look like a super-instr"
+            assert len(pieces) % 2 == 0, f"{inst.name} doesn't look like a super-instr"
+            parts_per_piece = int(len(pieces) / 2)
+            name1 = "_".join(pieces[:parts_per_piece])
+            name2 = "_".join(pieces[parts_per_piece:])
+            assert name1 in analysis.instructions, f"{name1} doesn't match any instr"
+            assert name2 in analysis.instructions, f"{name2} doesn't match any instr"
             instr1 = analysis.instructions[name1]
             instr2 = analysis.instructions[name2]
             for part in instr1.parts:

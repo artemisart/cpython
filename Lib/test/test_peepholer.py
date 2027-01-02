@@ -867,99 +867,10 @@ class TestMarkingVariablesAsUnKnown(BytecodeTestCase):
 
         for func in (f, g):
             with self.subTest(func=func.__name__):
-                # Never fused into the strong STORE_FAST_LOAD_FAST variant.
                 self.assertNotInBytecode(func, 'STORE_FAST_LOAD_FAST')
-        # On the same line, the store and the borrowed load are fused.
-        self.assertInBytecode(f, 'STORE_FAST_LOAD_FAST_BORROW', ('i', 'shared'))
-        self.assertNotInBytecode(f, 'LOAD_FAST_BORROW', 'shared')
-        # On different lines they stay separate, but the load still borrows.
-        self.assertNotInBytecode(g, 'STORE_FAST_LOAD_FAST_BORROW')
-        self.assertInBytecode(g, 'LOAD_FAST_BORROW', 'shared')
-        self.assertIsNone(f(object(), 1))
-        self.assertIsNone(g(object(), 1))
-
-    def test_store_fast_load_fast_borrow_fused(self):
-        def f(a):
-            x = a; return x
-        # A store immediately followed by a load of the same local.
-        self.assertInBytecode(f, 'STORE_FAST_LOAD_FAST_BORROW', ('x', 'x'))
-        self.assertNotInBytecode(f, 'STORE_FAST', 'x')
-        self.assertNotInBytecode(f, 'LOAD_FAST_BORROW', 'x')
-        self.assertEqual(f(42), 42)
-
-        def g(a, b):
-            x = a; return b
-        # A store followed by a load of a different local.
-        self.assertInBytecode(g, 'STORE_FAST_LOAD_FAST_BORROW', ('x', 'b'))
-        self.assertNotInBytecode(g, 'STORE_FAST', 'x')
-        self.assertNotInBytecode(g, 'LOAD_FAST_BORROW', 'b')
-        obj = object()
-        self.assertIs(g(1, obj), obj)
-
-        # Instructions on different lines are not fused, so that line
-        # events for tracing are preserved.
-        def h(a):
-            x = a
-            return x
-        self.assertNotInBytecode(h, 'STORE_FAST_LOAD_FAST_BORROW')
-        self.assertInBytecode(h, 'STORE_FAST', 'x')
-        self.assertInBytecode(h, 'LOAD_FAST_BORROW', 'x')
-        self.assertEqual(h(42), 42)
-
-    def test_store_fast_load_fast_borrow_refcounts(self):
-        names = []
-
-        class Tracked:
-            def __init__(self, name):
-                self.name = name
-
-            def __del__(self):
-                names.append(self.name)
-
-        def make(name):
-            return Tracked(name)
-
-        def f(a, b):
-            x = a; y = b; return x, y
-
-        def g(a, b):
-            x = a; x = b; return x
-
-        def h(b):
-            x = make('a'); x = b; return x
-
-        self.assertInBytecode(f, 'STORE_FAST_LOAD_FAST_BORROW', ('y', 'x'))
-        self.assertInBytecode(g, 'STORE_FAST_LOAD_FAST_BORROW', ('x', 'x'))
-        self.assertInBytecode(h, 'STORE_FAST_LOAD_FAST_BORROW', ('x', 'x'))
-
-        a = Tracked('outer-a')
-        b = Tracked('outer-b')
-        base_a = sys.getrefcount(a)
-        base_b = sys.getrefcount(b)
-
-        result = f(a, b)
-        self.assertEqual(result, (a, b))
-        self.assertEqual(sys.getrefcount(a), base_a + 1)
-        self.assertEqual(sys.getrefcount(b), base_b + 1)
-        del result
-        self.assertEqual(sys.getrefcount(a), base_a)
-        self.assertEqual(sys.getrefcount(b), base_b)
-        self.assertEqual(names, [])
-
-        # Overwriting a local releases its previous value.
-        result = g(a, b)
-        self.assertIs(result, b)
-        self.assertEqual(sys.getrefcount(a), base_a)
-        self.assertEqual(sys.getrefcount(b), base_b + 1)
-        del result
-        self.assertEqual(names, [])
-
-        # The previous value of a local overwritten by the fused
-        # instruction is released by that instruction.
-        self.assertIs(h(b), b)
-        self.assertEqual(names, ['a'])
-        del a, b
-        self.assertEqual(names, ['a', 'outer-a', 'outer-b'])
+                self.assertInBytecode(func, 'LOAD_FAST_BORROW', 'shared')
+        self.assertEqual([i.opname for i in dis.get_instructions(f)],
+                         [i.opname for i in dis.get_instructions(g)])
 
     def test_store_fast_load_fast_not_borrowable(self):
         def f(x):

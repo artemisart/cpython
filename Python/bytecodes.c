@@ -345,20 +345,6 @@ dummy_func(
             PyStackRef_XCLOSE(tmp);
         }
 
-        inst(STORE_FAST_LOAD_FAST_BORROW, (value1 -- value2)) {
-            uint32_t oparg1 = oparg >> 4;
-            uint32_t oparg2 = oparg & 15;
-            _PyStackRef tmp = GETLOCAL(oparg1);
-            GETLOCAL(oparg1) = value1;
-            DEAD(value1);
-            /* The value is kept alive by the frame local, so a borrowed
-             * reference is valid. The store happens first, so this also
-             * holds when oparg1 == oparg2: the local now holds the value we
-             * borrow. */
-            value2 = PyStackRef_Borrow(GETLOCAL(oparg2));
-            PyStackRef_XCLOSE(tmp);
-        }
-
         inst(STORE_FAST_STORE_FAST, (value2, value1 --)) {
             uint32_t oparg1 = oparg >> 4;
             uint32_t oparg2 = oparg & 15;

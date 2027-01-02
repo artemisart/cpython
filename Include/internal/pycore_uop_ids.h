@@ -1343,7 +1343,6 @@ enum {
     _STORE_ATTR_WITH_HINT_r21,
     _STORE_DEREF_r10,
     _STORE_FAST_LOAD_FAST_r11,
-    _STORE_FAST_LOAD_FAST_BORROW_r11,
     _STORE_FAST_STORE_FAST_r20,
     _STORE_GLOBAL_r10,
     _STORE_NAME_r10,
@@ -1443,7 +1442,7 @@ enum {
     _WITH_EXCEPT_START_r33,
     _YIELD_VALUE_r11,
 };
-#define MAX_UOP_REGS_ID 1655
+#define MAX_UOP_REGS_ID 1654
 
 #ifdef __cplusplus
 }
