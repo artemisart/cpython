@@ -241,6 +241,8 @@ const uint32_t _PyUop_Flags[MAX_UOP_ID+1] = {
     [_STORE_ATTR_SLOT] = HAS_DEOPT_FLAG | HAS_ESCAPES_FLAG,
     [_COMPARE_OP] = HAS_ARG_FLAG | HAS_ERROR_FLAG | HAS_ESCAPES_FLAG,
     [_COMPARE_OP_FLOAT] = HAS_ARG_FLAG,
+    [_COMPARE_OP_FLOAT_LONG] = HAS_ARG_FLAG,
+    [_COMPARE_OP_LONG_FLOAT] = HAS_ARG_FLAG,
     [_COMPARE_OP_INT] = HAS_ARG_FLAG,
     [_COMPARE_OP_STR] = HAS_ARG_FLAG,
     [_IS_OP] = HAS_ARG_FLAG,
@@ -2297,6 +2299,24 @@ const _PyUopCachingInfo _PyUop_Caching[MAX_UOP_ID+1] = {
             { 3, 0, _COMPARE_OP_FLOAT_r03 },
             { 3, 1, _COMPARE_OP_FLOAT_r13 },
             { 3, 2, _COMPARE_OP_FLOAT_r23 },
+            { -1, -1, -1 },
+        },
+    },
+    [_COMPARE_OP_FLOAT_LONG] = {
+        .best = { 0, 1, 2, 2 },
+        .entries = {
+            { 3, 0, _COMPARE_OP_FLOAT_LONG_r03 },
+            { 3, 1, _COMPARE_OP_FLOAT_LONG_r13 },
+            { 3, 2, _COMPARE_OP_FLOAT_LONG_r23 },
+            { -1, -1, -1 },
+        },
+    },
+    [_COMPARE_OP_LONG_FLOAT] = {
+        .best = { 0, 1, 2, 2 },
+        .entries = {
+            { 3, 0, _COMPARE_OP_LONG_FLOAT_r03 },
+            { 3, 1, _COMPARE_OP_LONG_FLOAT_r13 },
+            { 3, 2, _COMPARE_OP_LONG_FLOAT_r23 },
             { -1, -1, -1 },
         },
     },
@@ -4412,6 +4432,12 @@ const uint16_t _PyUop_Uncached[MAX_UOP_REGS_ID+1] = {
     [_COMPARE_OP_FLOAT_r03] = _COMPARE_OP_FLOAT,
     [_COMPARE_OP_FLOAT_r13] = _COMPARE_OP_FLOAT,
     [_COMPARE_OP_FLOAT_r23] = _COMPARE_OP_FLOAT,
+    [_COMPARE_OP_FLOAT_LONG_r03] = _COMPARE_OP_FLOAT_LONG,
+    [_COMPARE_OP_FLOAT_LONG_r13] = _COMPARE_OP_FLOAT_LONG,
+    [_COMPARE_OP_FLOAT_LONG_r23] = _COMPARE_OP_FLOAT_LONG,
+    [_COMPARE_OP_LONG_FLOAT_r03] = _COMPARE_OP_LONG_FLOAT,
+    [_COMPARE_OP_LONG_FLOAT_r13] = _COMPARE_OP_LONG_FLOAT,
+    [_COMPARE_OP_LONG_FLOAT_r23] = _COMPARE_OP_LONG_FLOAT,
     [_COMPARE_OP_INT_r23] = _COMPARE_OP_INT,
     [_COMPARE_OP_STR_r23] = _COMPARE_OP_STR,
     [_IS_OP_r03] = _IS_OP,
@@ -5134,8 +5160,16 @@ const char *const _PyOpcode_uop_name[MAX_UOP_REGS_ID+1] = {
     [_COMPARE_OP_FLOAT_r03] = "_COMPARE_OP_FLOAT_r03",
     [_COMPARE_OP_FLOAT_r13] = "_COMPARE_OP_FLOAT_r13",
     [_COMPARE_OP_FLOAT_r23] = "_COMPARE_OP_FLOAT_r23",
+    [_COMPARE_OP_FLOAT_LONG] = "_COMPARE_OP_FLOAT_LONG",
+    [_COMPARE_OP_FLOAT_LONG_r03] = "_COMPARE_OP_FLOAT_LONG_r03",
+    [_COMPARE_OP_FLOAT_LONG_r13] = "_COMPARE_OP_FLOAT_LONG_r13",
+    [_COMPARE_OP_FLOAT_LONG_r23] = "_COMPARE_OP_FLOAT_LONG_r23",
     [_COMPARE_OP_INT] = "_COMPARE_OP_INT",
     [_COMPARE_OP_INT_r23] = "_COMPARE_OP_INT_r23",
+    [_COMPARE_OP_LONG_FLOAT] = "_COMPARE_OP_LONG_FLOAT",
+    [_COMPARE_OP_LONG_FLOAT_r03] = "_COMPARE_OP_LONG_FLOAT_r03",
+    [_COMPARE_OP_LONG_FLOAT_r13] = "_COMPARE_OP_LONG_FLOAT_r13",
+    [_COMPARE_OP_LONG_FLOAT_r23] = "_COMPARE_OP_LONG_FLOAT_r23",
     [_COMPARE_OP_STR] = "_COMPARE_OP_STR",
     [_COMPARE_OP_STR_r23] = "_COMPARE_OP_STR_r23",
     [_CONTAINS_OP] = "_CONTAINS_OP",
@@ -6596,6 +6630,10 @@ int _PyUop_num_popped(int opcode, int oparg)
         case _COMPARE_OP:
             return 2;
         case _COMPARE_OP_FLOAT:
+            return 2;
+        case _COMPARE_OP_FLOAT_LONG:
+            return 2;
+        case _COMPARE_OP_LONG_FLOAT:
             return 2;
         case _COMPARE_OP_INT:
             return 2;
