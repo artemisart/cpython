@@ -146,7 +146,11 @@ GCC, some UTF-16 and UTF-32 encoding at 0.7x to 0.9x with both, and
 Vectorized loops as six pull requests
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Branch: `claude/project-thread-mabujr`_, on upstream ``main`` (``2d27d35``)
+Branch: `claude/project-thread-mabujr`_, with all six
+
+Two of them are ready for upstream, each as one commit on ``main`` of
+1 January 2027 (``a12aaa0``): `ascii-str-checks`_ (1) and
+`int-bytes-conversion`_ (4).
 
 The string, bytes and int parts of the branch above, split into six pull
 request candidates. This is their second version, measured on 2026-12-29 with
@@ -161,6 +165,10 @@ the compilers and options of common Python distributions:
 The first rows are for a build of 1 alone. The others are for a build of all
 six changes, except 3 to 6 on x86-64 Linux, which were built alone.
 
+1 and 4 were measured again on 2027-01-02, alone: 1 on x86-64 Linux, and 4
+on x86-64 Linux, the M4 and Windows (MSVC v145 under Wine on a cloud machine).
+4 now also converts negative numbers faster. ARM Linux has the older code of 4.
+
 Sizes are in characters, bytes or 30-bit digits. Ranges cover the operations
 of each change, and values below 1x are slower:
 
@@ -168,9 +176,9 @@ of each change, and values below 1x are slower:
 Change                                          Size    uv, x86-64      Docker, x86-64  Docker, ARM     Windows         M4
 ==============================================  ======  ==============  ==============  ==============  ==============  ==============
 1. ASCII ``str`` checks, ``swapcase()``         8       1.2x to 2.0x    1.3x to 3.4x    -               1.4x to 3.7x    1.0x to 2.0x
-\                                               30      1.3x to 3.0x    1.6x to 7.2x    -               2.3x to 4.7x    1.0x to 2.3x
-\                                               100     1.3x to 4.0x    2.0x to 12x     -               2.5x to 6.4x    1.2x to 3.5x
-\                                               1,000   1.3x to 4.0x    2.4x to 15x     -               3.7x to 8.1x    1.2x to 3.4x
+\                                               30      1.3x to 3.0x    1.6x to 7.6x    -               2.3x to 4.7x    1.0x to 2.3x
+\                                               100     1.3x to 4.0x    2.1x to 12x     -               2.5x to 6.4x    1.2x to 3.5x
+\                                               1,000   1.3x to 3.9x    2.5x to 16x     -               3.7x to 8.1x    1.2x to 3.4x
 1 and 2: ASCII ``str`` checks, ``swapcase()``   8       1.2x to 2.3x    1.2x to 3.8x    1.3x to 3.8x    1.2x to 4.0x    1.1x to 2.1x
 \                                               30      1.1x to 4.3x    1.6x to 9.0x    1.6x to 9.3x    2.2x to 5.6x    1.1x to 3.5x
 \                                               100     4.2x to 12x     4.5x to 28x     3.5x to 26x     5.6x to 14x     4.2x to 9.8x
@@ -187,14 +195,18 @@ Change                                          Size    uv, x86-64      Docker, 
 \                                               30      1.2x            1.2x            1.1x            1.1x to 1.2x    1.1x
 \                                               100     1.1x            0.97x to 1.1x   0.98x to 1.0x   0.84x to 1.1x   0.97x to 1.0x
 \                                               1,000   1.0x to 1.1x    0.92x to 1.1x   0.95x to 1.0x   0.78x to 1.1x   0.82x to 0.95x
-4. ``int.from_bytes()``                         8       1.0x            1.0x to 1.1x    0.99x to 1.0x   1.0x            0.99x to 1.0x
-\                                               30      1.2x            1.2x to 1.3x    1.2x            1.2x to 1.3x    1.2x to 1.3x
-\                                               100     1.6x to 1.7x    1.5x to 1.6x    1.3x            1.7x to 1.8x    1.7x
-\                                               1,000   4.4x to 4.6x    3.3x to 3.8x    2.7x            4.5x to 4.9x    4.8x to 5.1x
-4. ``int.to_bytes()``                           8       0.96x           0.96x to 0.97x  0.97x to 0.98x  0.97x to 0.98x  0.98x
-\                                               30      1.1x            0.96x to 0.99x  1.0x            1.1x            1.1x
-\                                               100     1.8x            1.0x to 1.2x    1.2x            1.7x to 1.8x    2.1x
-\                                               1,000   5.0x to 5.2x    1.5x to 1.8x    1.8x            3.9x to 4.3x    6.8x to 7.0x
+4. ``int.from_bytes()``                         8       1.0x            0.96x to 0.97x  0.99x to 1.0x   0.99x           1.0x
+\                                               30      1.2x            1.1x            1.2x            1.2x            1.2x
+\                                               100     1.6x            1.3x to 1.5x    1.3x            1.7x            1.6x
+\                                               1,000   4.2x to 4.6x    3.1x to 3.8x    2.7x            3.8x to 4.1x    4.7x to 4.8x
+4. ``int.to_bytes()``                           8       1.0x            0.95x to 1.0x   0.97x to 0.98x  0.97x           1.0x
+\                                               30      1.1x            0.98x to 1.0x   1.0x            0.99x to 1.0x   1.1x to 1.2x
+\                                               100     1.9x            1.4x to 1.5x    1.2x            1.5x to 1.6x    2.1x to 2.2x
+\                                               1,000   5.4x to 6.0x    3.8x to 3.9x    1.8x            3.0x to 3.5x    8.1x to 8.7x
+4. Both, negative numbers                       8       0.96x to 0.99x  0.99x to 1.0x   -               1.0x to 1.1x    1.0x
+\                                               30      1.0x to 1.2x    1.0x to 1.1x    -               1.0x to 1.2x    1.1x to 1.2x
+\                                               100     1.6x            1.4x            -               1.3x            1.5x to 1.7x
+\                                               1,000   3.8x to 3.9x    2.9x to 3.2x    -               1.4x to 1.6x    2.2x to 2.9x
 5. ``splitlines()``, one long line              8       1.0x to 1.1x    1.1x to 1.2x    0.95x to 1.1x   1.0x to 1.1x    1.1x to 1.2x
 \                                               30      1.1x to 1.3x    1.1x to 1.2x    1.1x to 1.2x    1.1x to 1.3x    1.3x to 1.4x
 \                                               100     1.8x to 2.2x    1.6x to 1.7x    1.3x to 1.5x    1.9x to 2.0x    2.0x to 2.2x
@@ -216,7 +228,7 @@ Change                                          Size    uv, x86-64      Docker, 
 - **GCC and MSVC only vectorize the loops of 2 if PGO training runs them on
   long inputs.** With the new tests skipped in training, some ``bytes`` checks
   run at 0.14x to 0.36x at 1,000 bytes. The tests are now part of the training.
-- 1 on Latin-1 strings: 0.90x to 1.8x with GCC, 1.0x to 1.1x with uv, 0.90x to
+- 1 on Latin-1 strings: 0.90x to 1.8x with GCC, 0.99x to 1.1x with uv, 0.90x to
   1.1x on Windows and 0.93x to 1.0x on the M4. One exception on the M4 is
   ``isalpha()`` at 0.71x to 0.88x: its loop crosses a 4 KB page boundary in
   that build, and has the same instructions as before.
@@ -228,8 +240,10 @@ Change                                          Size    uv, x86-64      Docker, 
 - Slower in 3: long ``bytes`` with newlines on Windows (0.78x to 0.84x from 64
   bytes, measured before their test joined the PGO training), and strings of
   only newlines with GCC on x86-64 (0.78x to 0.85x from 30 characters).
-- Slower in 4: ``to_bytes()`` of negative numbers, with uv (0.79x) and on the
-  M4 (0.73x) at 1,000 bytes.
+- 4 is not slower anywhere beyond the noise. On the M4, the two builds of
+  ``main`` differ by 1.2x to 1.3x for ``from_bytes()`` of positive numbers from
+  100 bytes. ``str.isprintable()``, which 4 doesn't touch, was 0.67x in its M4
+  build. The cause is not known.
 - Slower in 5: lines of 4 characters (0.89x to 1.0x). The emoji row with GCC
   on x86-64 is noise between builds: the loop is the same as in ``main``, and
   the build of 3, which doesn't touch it, has the same 0.77x.
@@ -863,6 +877,8 @@ text, the other copyright holders and the history of the software.
 .. _claude/project-thread-rtf931: https://github.com/artemisart/cpython/tree/claude/project-thread-rtf931
 .. _sum-int-lists: https://github.com/artemisart/cpython/tree/sum-int-lists
 .. _68264: https://github.com/python/cpython/issues/68264
+.. _ascii-str-checks: https://github.com/artemisart/cpython/tree/ascii-str-checks
+.. _int-bytes-conversion: https://github.com/artemisart/cpython/tree/int-bytes-conversion
 .. _claude/project-thread-mabujr: https://github.com/artemisart/cpython/tree/claude/project-thread-mabujr
 .. _vec/all: https://github.com/artemisart/cpython/tree/vec/all
 .. _inline-long-from-long-for-iter-range: https://github.com/artemisart/cpython/tree/inline-long-from-long-for-iter-range
