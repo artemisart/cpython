@@ -1286,6 +1286,11 @@ CPython bytecode changes
   is now compiled as :opcode:`PUSH_NULL`, :opcode:`STORE_DEREF`.
   (Contributed by Aleksandr Tseluyko in :gh:`145858`.)
 
+* Add the :opcode:`STORE_FAST_LOAD_FAST_BORROW` opcode, which stores the top
+  of the stack into a local and pushes a borrowed reference to another local.
+  It replaces a :opcode:`STORE_FAST` followed by a
+  :opcode:`LOAD_FAST_BORROW`.
+
 
 Removed
 ========
