@@ -2406,6 +2406,34 @@ static _PyBinaryOpSpecializationDescr binaryop_extend_descrs[] = {
     {NB_INPLACE_OR, NULL, _PyDict_IOr, &PyDict_Type, 0, &PyDict_Type, &PyDict_Type},
 };
 
+/* Additional BINARY_OP_EXTEND specializations registered at runtime by
+   modules that are not part of the core (e.g. array).  The descriptors must
+   be static: they are used (by address) for the lifetime of the process. */
+#define MAX_BINARYOP_EXTEND_REGISTERED 16
+
+static _PyBinaryOpSpecializationDescr *binaryop_extend_registered[MAX_BINARYOP_EXTEND_REGISTERED];
+static int binaryop_extend_nregistered = 0;
+static PyMutex binaryop_extend_registered_mutex;
+
+void
+_Py_RegisterBinaryOpExtendDescr(_PyBinaryOpSpecializationDescr *descr)
+{
+    assert(descr != NULL && descr->action != NULL);
+    PyMutex_Lock(&binaryop_extend_registered_mutex);
+    for (int i = 0; i < binaryop_extend_nregistered; i++) {
+        if (binaryop_extend_registered[i] == descr) {
+            /* Already registered (e.g. the module was imported again for
+               another interpreter). */
+            PyMutex_Unlock(&binaryop_extend_registered_mutex);
+            return;
+        }
+    }
+    if (binaryop_extend_nregistered < MAX_BINARYOP_EXTEND_REGISTERED) {
+        binaryop_extend_registered[binaryop_extend_nregistered++] = descr;
+    }
+    PyMutex_Unlock(&binaryop_extend_registered_mutex);
+}
+
 static int
 binary_op_extended_specialization(PyObject *lhs, PyObject *rhs, int oparg,
                                   _PyBinaryOpSpecializationDescr **descr)
@@ -2413,6 +2441,29 @@ binary_op_extended_specialization(PyObject *lhs, PyObject *rhs, int oparg,
     size_t n = sizeof(binaryop_extend_descrs)/sizeof(_PyBinaryOpSpecializationDescr);
     for (size_t i = 0; i < n; i++) {
         _PyBinaryOpSpecializationDescr *d = &binaryop_extend_descrs[i];
+        if (d->oparg != oparg) {
+            continue;
+        }
+        int match = (d->guard != NULL)
+            ? d->guard(lhs, rhs)
+            : (Py_TYPE(lhs) == d->lhs_type && Py_TYPE(rhs) == d->rhs_type);
+        if (match) {
+            *descr = d;
+            return 1;
+        }
+    }
+    /* Runtime-registered specializations.  Copy the pointers out under the
+       lock: the guards are only called without holding it. */
+    _PyBinaryOpSpecializationDescr *registered[MAX_BINARYOP_EXTEND_REGISTERED];
+    int nregistered;
+    PyMutex_Lock(&binaryop_extend_registered_mutex);
+    nregistered = binaryop_extend_nregistered;
+    assert(nregistered <= MAX_BINARYOP_EXTEND_REGISTERED);
+    memcpy(registered, binaryop_extend_registered,
+           nregistered * sizeof(registered[0]));
+    PyMutex_Unlock(&binaryop_extend_registered_mutex);
+    for (int i = 0; i < nregistered; i++) {
+        _PyBinaryOpSpecializationDescr *d = registered[i];
         if (d->oparg != oparg) {
             continue;
         }

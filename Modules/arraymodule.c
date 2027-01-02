@@ -8,11 +8,14 @@
 #endif
 
 #include "Python.h"
+#include "opcode.h"
 #include "pycore_abstract.h"      // _PyNumber_Index()
 #include "pycore_bytesobject.h"   // _PyBytes_RepeatBuffer
 #include "pycore_call.h"          // _PyObject_CallMethod()
 #include "pycore_ceval.h"         // _PyEval_GetBuiltin()
+#include "pycore_code.h"          // _Py_RegisterBinaryOpExtendDescr()
 #include "pycore_floatobject.h"   // _PY_FLOAT_BIG_ENDIAN
+#include "pycore_long.h"          // _PyLong_IsNonNegativeCompact()
 #include "pycore_modsupport.h"    // _PyArg_NoKeywords()
 #include "pycore_moduleobject.h"  // _PyModule_GetState()
 #include "pycore_object.h"        // _PyObject_GC_TRACK()
@@ -2687,6 +2690,59 @@ array_subscr(PyObject *op, PyObject *item)
     }
 }
 
+/***** BINARY_OP_EXTEND specialization of array.array[int] *****/
+
+/* Guard: exact array.array indexed by an exact, non-negative, compact int
+   within bounds.  array_subscr is private to this module, so the mp_subscript
+   comparison only matches the array type itself and types inheriting its
+   subscript slot unchanged.  Requiring an immutable type rejects Python
+   subclasses (class MyArray(array): ...), which may override __getitem__ or
+   __setitem__.  No interpreter state is consulted, so the guard is a handful
+   of loads and compares. */
+static int
+array_subscr_compactlong_guard(PyObject *lhs, PyObject *rhs)
+{
+    if (!PyLong_CheckExact(rhs) ||
+        !_PyLong_IsNonNegativeCompact((PyLongObject *)rhs)) {
+        return 0;
+    }
+    PyTypeObject *tp = Py_TYPE(lhs);
+    if (!(tp->tp_flags & Py_TPFLAGS_IMMUTABLETYPE) ||
+        tp->tp_as_mapping == NULL ||
+        tp->tp_as_mapping->mp_subscript != array_subscr) {
+        return 0;
+    }
+    Py_ssize_t index = _PyLong_CompactValue((PyLongObject *)rhs);
+    return index < Py_SIZE(lhs);
+}
+
+static PyObject *
+array_subscr_compactlong(PyObject *lhs, PyObject *rhs)
+{
+    Py_ssize_t index = _PyLong_CompactValue((PyLongObject *)rhs);
+    arrayobject *self = arrayobject_CAST(lhs);
+    const struct arraydescr *descr = self->ob_descr;
+    /* The double typecode is by far the most common one in numeric code;
+       inline it, as d_getitem() would only add a call. */
+    if (descr->typecode[0] == 'd' && descr->typecode[1] == '\0') {
+        return PyFloat_FromDouble(((double *)self->ob_item)[index]);
+    }
+    return descr->getitem(self, index);
+}
+
+static _PyBinaryOpSpecializationDescr array_subscr_compactlong_descr = {
+    /* The result type depends on the array's typecode (float, int, str,
+       complex, ...) and int results may be cached, so the result neither
+       has a static type nor is it guaranteed to be uniquely referenced. */
+    .oparg = NB_SUBSCR,
+    .guard = array_subscr_compactlong_guard,
+    .action = array_subscr_compactlong,
+    .result_type = NULL,
+    .result_unique = 0,
+    .lhs_type = NULL,
+    .rhs_type = NULL,
+};
+
 static int
 array_ass_subscr(PyObject *op, PyObject *item, PyObject *value)
 {
@@ -3392,6 +3448,11 @@ array_modexec(PyObject *m)
     CREATE_TYPE(m, state->ArrayType, &array_spec);
     CREATE_TYPE(m, state->ArrayIterType, &arrayiter_spec);
     Py_SET_TYPE(state->ArrayIterType, &PyType_Type);
+
+    /* Let the specializing interpreter specialize `array[int]` via
+       BINARY_OP_EXTEND.  Failure to register is harmless: the operation
+       stays on the generic path. */
+    _Py_RegisterBinaryOpExtendDescr(&array_subscr_compactlong_descr);
 
     // Older undocumented alias:
     if (PyModule_AddObjectRef(m, "ArrayType",
