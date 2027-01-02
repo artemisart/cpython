@@ -308,6 +308,8 @@ Known values:
     Python 3.16a1 3708 (GET_ANEXT also pushes NULL and None for SEND)
     Python 3.16a3 3709 (Add pseudo instructions JUMP_IF_NONE/NOT_NONE)
     Python 3.16a3 3710 (Remove DELETE_DEREF)
+    Python 3.16a3 3711 (EXPERIMENTAL, not upstream: STORE_FAST_LOAD_FAST_BORROW opcode; reverted) - do not reuse
+    Python 3.16a3 3712 (EXPERIMENTAL, not upstream: COMPARE_OP_FLOAT_LONG / COMPARE_OP_LONG_FLOAT opcodes, local experiment branch) - do not reuse
 
     Python 3.17 will start with 3750
 
@@ -317,7 +319,7 @@ Known values:
 
 */
 
-#define PYC_MAGIC_NUMBER 3710
+#define PYC_MAGIC_NUMBER 3712
 /* This is equivalent to converting PYC_MAGIC_NUMBER to 2 bytes
    (little-endian) and then appending b'\r\n'. */
 #define PYC_MAGIC_NUMBER_TOKEN \
