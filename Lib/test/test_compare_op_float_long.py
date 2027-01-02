@@ -1,5 +1,6 @@
 import dis
 import operator
+import sys
 import unittest
 
 from test.support import (
@@ -119,12 +120,14 @@ class CompareOpFloatLongSpecializationTests(unittest.TestCase):
             NAN, INF, -INF, -0.0, 0.0, 0.5, 1.5, -1.5, 2.0, -2.0,
             2.0**30, -2.0**30, 2.0**53, -2.0**53, 1e300, -1e300,
         ]
+        bits = sys.int_info.bits_per_digit
+        limit = (1 << bits) - 1
         ints = [
             0, 1, -1, 2, -2, 3,
-            2**30 - 1, -(2**30),            # compact boundary
-            2**30, -(2**30) - 1,            # just outside compact
+            limit - 1, -(limit - 1), limit, -limit,  # compact boundary
+            limit + 1, -(limit + 1),                # just outside compact
             2**53 - 1, 2**53, 2**53 + 1,
-            2**63, -(2**63), 10**400,       # big ints
+            2**63, -(2**63), 10**400,               # big ints
         ]
         for expr, op in OPS:
             for x in floats:
@@ -235,6 +238,84 @@ class CompareOpFloatLongSpecializationTests(unittest.TestCase):
         self.assertIs(g(MyFloat(1.0), 1.5, 1), True)
         g(2, 1.5, RESPEC)
         self.assert_specialized(g, "COMPARE_OP_LONG_FLOAT")
+
+    @cpython_only
+    @requires_specialization
+    def test_change_of_specialized_opcode_and_back(self):
+        # De-specialization and re-specialization of a hot COMPARE_OP site:
+        # float vs compact int -> float vs float -> float vs compact int,
+        # and compact int vs float -> int vs int -> compact int vs float.
+        f = _compile_expr("<")
+        f(1.5, 2, THRESHOLD)
+        self.assert_specialized(f, "COMPARE_OP_FLOAT_LONG")
+        self.assert_no_opcode(f, "COMPARE_OP_FLOAT")
+        # Enough float/float executions to pass the cooldown and
+        # specialize the same site as COMPARE_OP_FLOAT.
+        f(1.5, 2.0, RESPEC)
+        self.assert_specialized(f, "COMPARE_OP_FLOAT")
+        self.assert_no_opcode(f, "COMPARE_OP_FLOAT_LONG")
+        self.assert_no_opcode(f, "COMPARE_OP")
+        # And back to the mixed specialization.
+        f(1.5, 2, RESPEC)
+        self.assert_specialized(f, "COMPARE_OP_FLOAT_LONG")
+        self.assert_no_opcode(f, "COMPARE_OP_FLOAT")
+        self.assert_no_opcode(f, "COMPARE_OP")
+
+        g = _compile_expr(">")
+        g(2, 1.5, THRESHOLD)
+        self.assert_specialized(g, "COMPARE_OP_LONG_FLOAT")
+        g(3, 2, RESPEC)
+        self.assert_specialized(g, "COMPARE_OP_INT")
+        self.assert_no_opcode(g, "COMPARE_OP_LONG_FLOAT")
+        self.assert_no_opcode(g, "COMPARE_OP")
+        g(2, 1.5, RESPEC)
+        self.assert_specialized(g, "COMPARE_OP_LONG_FLOAT")
+        self.assert_no_opcode(g, "COMPARE_OP_INT")
+        self.assert_no_opcode(g, "COMPARE_OP")
+
+    @cpython_only
+    @requires_specialization
+    def test_overriding_and_reflected_methods(self):
+        # Exact float and compact int operands never call Python-level
+        # comparison methods.  Subclasses that override them must keep the
+        # generic dispatch both when the site is cold and after it has been
+        # specialized on exact operands (the guard must miss).
+        sentinel = object()
+
+        class WeirdInt(int):
+            def __lt__(self, other):
+                return sentinel
+            __le__ = __eq__ = __ne__ = __gt__ = __ge__ = __lt__
+
+        class WeirdFloat(float):
+            def __lt__(self, other):
+                return sentinel
+            __le__ = __eq__ = __ne__ = __gt__ = __ge__ = __lt__
+
+        class ReflectedRight:
+            def __gt__(self, other):
+                return sentinel
+            __ge__ = __lt__ = __le__ = __eq__ = __ne__ = __gt__
+
+        for expr, _op in OPS:
+            f = _compile_expr(expr)
+            # Cold: subclass on the left (or as reflected right operand).
+            self.assertIs(f(WeirdInt(2), 1.5, 1), sentinel)
+            self.assertIs(f(WeirdFloat(1.5), 2, 1), sentinel)
+            self.assertIs(f(1.5, ReflectedRight(), 1), sentinel)
+            # Specialize the site on exact operands.  The cold calls above
+            # may already have triggered a failed specialization attempt,
+            # so run past the post-miss cooldown.
+            f(1.5, 2, RESPEC)
+            self.assert_specialized(f, "COMPARE_OP_FLOAT_LONG")
+            # The overrides are still called (guard miss -> generic path).
+            self.assertIs(f(WeirdInt(2), 1.5, 1), sentinel)
+            self.assertIs(f(WeirdFloat(1.5), 2, 1), sentinel)
+            self.assertIs(f(1.5, ReflectedRight(), 1), sentinel)
+            # An int subclass on the right is not an override call; float's
+            # own comparison converts it like int.
+            expected = _op(1.5, WeirdInt(2))
+            self.assertIs(f(1.5, WeirdInt(2), 1), expected)
 
 
 if __name__ == "__main__":
