@@ -517,6 +517,12 @@ typedef struct {
     PyTypeObject *rhs_type;
 } _PyBinaryOpSpecializationDescr;
 
+/* Register an additional BINARY_OP_EXTEND specialization for use by modules
+   implemented outside the core (e.g. array).  `descr` must point to static
+   storage; the specializer compares it by address.  Registering the same
+   descriptor more than once is a no-op. */
+PyAPI_FUNC(void) _Py_RegisterBinaryOpExtendDescr(_PyBinaryOpSpecializationDescr *descr);
+
 /* Comparison bit masks. */
 
 /* Note this evaluates its arguments twice each */

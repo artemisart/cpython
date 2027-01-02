@@ -1668,6 +1668,125 @@ class TestSpecializer(TestBase):
 
     @cpython_only
     @requires_specialization
+    def test_binary_op_subscr_array_int(self):
+        from array import array
+
+        def getitem(a, i):
+            return a[i]
+
+        # Hot loop on array('d') and array('i') specializes.
+        for typecode, values in [('d', [1.5, 2.5, 3.5]), ('i', [10, 20, 30])]:
+            a = array(typecode, values)
+            for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+                self.assertEqual(getitem(a, 1), values[1])
+            self.assert_specialized(getitem, "BINARY_OP_EXTEND")
+            self.assert_no_opcode(getitem, "BINARY_OP")
+
+            # Each float read returns a new object.
+            if typecode == 'd':
+                self.assertIsNot(getitem(a, 0), getitem(a, 0))
+
+            # Out-of-range and negative indices fall back to the generic path
+            # (guard miss) and raise/return exactly like generic indexing.
+            self.assertEqual(getitem(a, -1), values[-1])
+            with self.assertRaises(IndexError):
+                getitem(a, 3)
+            with self.assertRaises(IndexError):
+                getitem(a, -4)
+
+            # Bool and __index__ objects use the generic path.
+            a = array(typecode, values)
+            for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+                self.assertEqual(getitem(a, 1), values[1])
+            self.assert_specialized(getitem, "BINARY_OP_EXTEND")
+            self.assertEqual(getitem(a, True), values[1])
+            class Index:
+                def __index__(self):
+                    return 2
+            self.assertEqual(getitem(a, Index()), values[2])
+            self.assertEqual(list(getitem(a, slice(1, 3))), values[1:3])
+
+        # Every typecode returns the same values as generic indexing.
+        typecases = [
+            ('b', [-128, 0, 127]),
+            ('B', [0, 200, 255]),
+            ('h', [-1000, 0, 1000]),
+            ('H', [0, 1000, 65535]),
+            ('i', [-100000, 0, 100000]),
+            ('I', [0, 100000, 4000000000]),
+            ('l', [-100000, 0, 100000]),
+            ('L', [0, 100000, 4000000000]),
+            ('q', [-10**15, 0, 10**15]),
+            ('Q', [0, 10**15, 10**18]),
+            ('e', [0.0, 1.5, -2.0]),
+            ('f', [0.0, 1.5, -2.0]),
+            ('d', [0.0, 1.5, -2.0]),
+            ('Zf', [0j, 1.5 + 2j, -2.0 - 3j]),
+            ('Zd', [0j, 1.5 + 2j, -2.0 - 3j]),
+        ]
+        for typecode, values in typecases:
+            arr = array(typecode, values)
+            for i, expected in enumerate(values):
+                for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+                    self.assertEqual(getitem(arr, i), expected)
+            self.assert_specialized(getitem, "BINARY_OP_EXTEND")
+
+        w = array('w', 'abc')
+        self.assertEqual(getitem(w, 1), 'b')
+
+        # A subclass overriding __getitem__ must not take the fast path.
+        class Override(array):
+            def __getitem__(self, index):
+                return ('override', index)
+
+        def get_override(a, i):
+            return a[i]
+
+        sub = Override('d', [1.0, 2.0])
+        for _ in range(2 * _testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(get_override(sub, 0), ('override', 0))
+        self.assert_no_opcode(get_override, "BINARY_OP_EXTEND")
+
+        # Subclasses do not take the fast path, even when they do not
+        # override __getitem__.
+        class Plain(array):
+            pass
+
+        def get_plain(a, i):
+            return a[i]
+
+        plain = Plain('i', [10, 20, 30])
+        for _ in range(2 * _testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(get_plain(plain, 1), 20)
+        self.assert_no_opcode(get_plain, "BINARY_OP_EXTEND")
+
+        # Resizing between calls must not produce stale reads.
+        def get_resized(a, i):
+            return a[i]
+
+        b = array('i', [1, 2, 3])
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(get_resized(b, 0), 1)
+        self.assert_specialized(get_resized, "BINARY_OP_EXTEND")
+        b.append(4)
+        self.assertEqual(get_resized(b, 3), 4)
+        with self.assertRaises(IndexError):
+            get_resized(b, 4)
+
+        # Byteswapped arrays keep generic semantics.
+        def get_swapped(a, i):
+            return a[i]
+
+        c = array('i', [0x01020304, 0x05060708])
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(get_swapped(c, 0), 0x01020304)
+        self.assert_specialized(get_swapped, "BINARY_OP_EXTEND")
+        c.byteswap()
+        self.assertEqual(get_swapped(c, 0), c[0])
+        self.assertEqual(get_swapped(c, 1), c[1])
+
+    @cpython_only
+    @requires_specialization
     def test_binary_op_extend_float_true_div(self):
         def true_div(a, b):
             return a / b
